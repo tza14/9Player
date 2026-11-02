@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets
  * 别指望 stamp 里的条目缓存版本兜住它 —— 那只在"重新解包"时才变；回读指纹也只自检
  * "缓存 vs 它自己的 manifest"，同样发现不了逻辑变化。这个常量是唯一的显式作废开关。
  */
-private const val EPUB_DOC_CACHE_VERSION = 3
+private const val EPUB_DOC_CACHE_VERSION = 4
 private const val EPUB_DOC_DIR = "reader_doc_v1"
 private const val EPUB_DOC_MANIFEST = "manifest.json"
 

@@ -26,7 +26,7 @@ internal fun decodeSampledBitmap(
     targetHeightPx: Int
 ): Bitmap? {
     if (bytes.isEmpty()) return null
-    return runCatching {
+    val decoded = runCatching {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val sample = imageSampleSize(
@@ -39,6 +39,11 @@ internal fun decodeSampledBitmap(
                 decoder.setTargetSampleSize(sample)
             }
         }
+    }.getOrNull()
+    // 某些设备/某些 JPEG（带特殊 ICC/EXIF）ImageDecoder 会直接失败，
+    // 但 BitmapFactory 能正常读；不能只因为解码器 A 失败就画空白占位。
+    return decoded ?: runCatching {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }.getOrNull()
 }
 

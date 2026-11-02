@@ -2392,8 +2392,11 @@ private fun File.resolveSafeEpubPath(path: String): File? {
     }
 }
 
-private fun String.htmlAttribute(name: String): String {
-    val pattern = Regex("""(?is)\b${Regex.escape(name)}\s*=\s*(['"])(.*?)\1""")
+internal fun String.htmlAttribute(name: String): String {
+    // 必须要求属性名前面是空白。只写 \b 会把 data-src="…" 里的 "src=" 也匹配进来；
+    // 很多 EPUB 的懒加载图片是 data-src=远程地址、src=本地图片，结果会优先选中远程地址，
+    // 本地图片反而被判成"不存在"而丢失。这里只服务完整标签，不接受裸属性字符串。
+    val pattern = Regex("""(?is)(?<=\s)${Regex.escape(name)}\s*=\s*(['"])(.*?)\1""")
     return pattern.find(this)?.groupValues?.getOrNull(2)
         ?.let { value ->
             runCatching { URLDecoder.decode(value.substringBefore('#'), "UTF-8") }
