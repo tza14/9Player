@@ -14,8 +14,8 @@ android {
         applicationId = "moe.tekuza.m9player"
         minSdk = 29
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.7.10"
+        versionCode = 58
+        versionName = "1.7.11"
 
         externalNativeBuild {
             cmake {
@@ -100,6 +100,7 @@ dependencies {
     implementation("me.saket.telephoto:zoomable-image-coil3:0.19.0")
     testImplementation(libs.junit)
 }
+
 
 
 
