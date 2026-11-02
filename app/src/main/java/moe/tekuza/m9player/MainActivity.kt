@@ -45,6 +45,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -71,6 +72,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -320,9 +322,15 @@ private enum class MiningSection {
     SETTINGS
 }
 
-private enum class HomeLibraryView {
+internal enum class HomeLibraryView {
     BOOKSHELF,
     LIST
+}
+
+/** 主页内容区当前显示哪一页；书架库关闭时始终是 SHELF。 */
+private enum class HomeLibraryPage {
+    SHELF,
+    LIBRARY
 }
 
 internal enum class HomeLibrarySort {
@@ -347,6 +355,11 @@ internal enum class HomeCoverCropFocus {
 private val miningSectionSaver = Saver<MiningSection, String>(
     save = { it.name },
     restore = { runCatching { MiningSection.valueOf(it) }.getOrDefault(MiningSection.MAIN) }
+)
+
+private val homeLibraryPageSaver = Saver<HomeLibraryPage, String>(
+    save = { it.name },
+    restore = { runCatching { HomeLibraryPage.valueOf(it) }.getOrDefault(HomeLibraryPage.SHELF) }
 )
 
 private val FIELD_VARIABLE_CHOICES = listOf(
@@ -406,7 +419,9 @@ internal data class ReaderBook(
      * 也会排在最前面（以前它没有快照，只能落到"没播过"那组按书名排，看着像沉在底部）。
      * 0 = 旧数据里没有这个字段，排序时按书名处理。
      */
-    val addedAtMs: Long = 0L
+    val addedAtMs: Long = 0L,
+    /** 是否同时出现在主页；书架库关闭时全部视为 true。旧数据默认 true。 */
+    val inHome: Boolean = true
 ) {
     val isEbookOnly: Boolean
         get() = audioUri == null && ebookUri != null
@@ -429,7 +444,7 @@ private fun parseCachedCoverUri(raw: String?): Uri? {
     return file.takeIf { it.isFile && it.length() > 0L }?.let(Uri::fromFile)
 }
 
-private const val ReaderBookCoverAspectRatio = 279f / 400f
+internal const val ReaderBookCoverAspectRatio = 279f / 400f
 
 internal data class BookCoverAdjustment(
     val zoom: Float = 1f,
@@ -460,12 +475,12 @@ private data class DecodedBookCover(
 private const val BookCoverPreviewMaxZoom = 3f
 private const val BookCoverMagnifierZoom = 16f
 
-private data class ReaderBookDisplayCover(
+internal data class ReaderBookDisplayCover(
     val uri: Uri,
     val source: ReaderBookCoverSource
 )
 
-private fun ReaderBook.displayCoverFor(aspect: HomeCoverAspect): ReaderBookDisplayCover? {
+internal fun ReaderBook.displayCoverFor(aspect: HomeCoverAspect): ReaderBookDisplayCover? {
     val preferred = when (aspect) {
         HomeCoverAspect.BOOK -> listOf(
             ebookCoverUri?.let { ReaderBookDisplayCover(it, ReaderBookCoverSource.EBOOK) },
@@ -619,7 +634,7 @@ private data class ReturnedBookProgress(
 )
 
 // 书架排序菜单项的显示文案（枚举声明顺序即菜单顺序）。
-private fun homeSortLabelRes(sort: HomeLibrarySort): Int = when (sort) {
+internal fun homeSortLabelRes(sort: HomeLibrarySort): Int = when (sort) {
     HomeLibrarySort.RECENT -> R.string.home_sort_recent
     HomeLibrarySort.TITLE -> R.string.home_sort_title
     HomeLibrarySort.MANUAL -> R.string.home_sort_manual
@@ -673,6 +688,12 @@ private fun ReaderSyncScreen() {
     var homeLibrarySort by remember { mutableStateOf(HomeLibrarySort.RECENT) }
     var homeCoverFocusEditMode by remember { mutableStateOf(false) }
     var homeDisplayMenuExpanded by remember { mutableStateOf(false) }
+    // 书架库的显示设置独立于主页。
+    var shelfLibraryView by remember { mutableStateOf(HomeLibraryView.BOOKSHELF) }
+    var shelfLibraryCoverAspect by remember { mutableStateOf(HomeCoverAspect.BOOK) }
+    var shelfLibrarySort by remember { mutableStateOf(HomeLibrarySort.RECENT) }
+    var shelfLibraryCoverFocusEditMode by remember { mutableStateOf(false) }
+    var shelfLibraryDisplayMenuExpanded by remember { mutableStateOf(false) }
     var addBookDialogVisible by remember { mutableStateOf(false) }
     var addBookAudioUri by remember { mutableStateOf<Uri?>(null) }
     var addBookAudioName by remember { mutableStateOf<String?>(null) }
@@ -694,6 +715,28 @@ private fun ReaderSyncScreen() {
     var autoUpdateStartupHandled by remember { mutableStateOf(false) }
     val selectedBookIds = remember { mutableStateListOf<String>() }
     var isBookSelectionMode by remember { mutableStateOf(false) }
+
+    // ---- 书架库 ----
+    var shelfLibraryEnabled by remember { mutableStateOf(loadShelfLibraryEnabled(context)) }
+    var homeLibraryPage by rememberSaveable(stateSaver = homeLibraryPageSaver) {
+        mutableStateOf(HomeLibraryPage.SHELF)
+    }
+    var shelves by remember { mutableStateOf<List<BookShelf>>(emptyList()) }
+    // 书架库自己的手动顺序，和主页 readerBooks 顺序分开。
+    var shelfLibraryOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showShelfSettings by rememberSaveable { mutableStateOf(false) }
+    var activeShelfId by remember { mutableStateOf<String?>(null) }
+    var collapsedShelfIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var shelfMoveMenuExpanded by remember { mutableStateOf(false) }
+    var addShelfDialogVisible by remember { mutableStateOf(false) }
+    var addShelfName by remember { mutableStateOf("") }
+    var addShelfMoveSelection by remember { mutableStateOf(false) }
+    var renameShelfTarget by remember { mutableStateOf<BookShelf?>(null) }
+    var renameShelfInput by remember { mutableStateOf("") }
+    var deleteShelfTarget by remember { mutableStateOf<BookShelf?>(null) }
+    var addBookImportToHome by remember { mutableStateOf(true) }
+    // 书架库列表状态放在这里，来回切页后还能回到原来的位置。
+    val shelfLibraryListState = rememberLazyListState()
 
     val dictionaryController = rememberDictionaryManagementController(
         context = context,
@@ -806,11 +849,22 @@ private fun ReaderSyncScreen() {
             collectionLookupPreviewVisible -> closeMainLookupPopup()
             mainHoshiLookupPopups.isNotEmpty() -> closeMainLookupPopup()
             addBookDialogVisible -> addBookDialogVisible = false
+            addShelfDialogVisible -> addShelfDialogVisible = false
+            renameShelfTarget != null -> renameShelfTarget = null
+            deleteShelfTarget != null -> deleteShelfTarget = null
             importGuideVisible -> importGuideVisible = false
             autoUpdatePromptVisible -> autoUpdatePromptVisible = false
             mainActivity?.launchUpdatePromptRelease != null -> mainActivity.dismissLaunchUpdatePrompt()
             clearCollectionsConfirmVisible -> clearCollectionsConfirmVisible = false
             deleteBooksConfirmVisible -> deleteBooksConfirmVisible = false
+            showShelfSettings -> showShelfSettings = false
+            shelfLibraryEnabled && homeLibraryPage == HomeLibraryPage.LIBRARY -> {
+                homeLibraryPage = HomeLibraryPage.SHELF
+                activeShelfId = null
+                selectedBookIds.clear()
+                isBookSelectionMode = false
+                shelfMoveMenuExpanded = false
+            }
             activeSection != MiningSection.MAIN -> activeSection = MiningSection.MAIN
             BookReaderFloatingBridge.currentAudioUri() != null -> activity?.moveTaskToBack(true)
             else -> activity?.finish()
@@ -947,6 +1001,21 @@ private fun ReaderSyncScreen() {
                                 readerBooks = listOf(updatedBook) + readerBooks.filterNot {
                                     it.audioUri?.toString() == targetAudioUri.toString()
                                 }
+                                val validBookIds = readerBooks.mapTo(mutableSetOf()) { it.id }
+                                val idRemap = mapOf(targetBook.id to updatedBook.id)
+                                shelves = remapShelfBookIds(
+                                    shelves = shelves,
+                                    oldToNewBookId = idRemap,
+                                    validBookIds = validBookIds
+                                )
+                                shelfLibraryOrder = reconcileShelfLibraryOrder(
+                                    order = remapShelfLibraryOrder(
+                                        order = shelfLibraryOrder,
+                                        oldToNewBookId = idRemap,
+                                        validBookIds = validBookIds
+                                    ),
+                                    booksInHomeOrder = readerBooks.map { it.id }
+                                )
                                 if (wasSelected) {
                                     selectedBookId = updatedBook.id
                                     audioUri = updatedBook.audioUri
@@ -975,7 +1044,8 @@ private fun ReaderSyncScreen() {
                                         centerBookCoverZoom = book.centerBookCoverAdjustment?.zoom?.toDouble(),
                                         centerBookCoverAnchorXPx = book.centerBookCoverAdjustment?.anchorXPx,
                                         centerBookCoverAnchorYPx = book.centerBookCoverAdjustment?.anchorYPx,
-                                        addedAtMs = book.addedAtMs
+                                        addedAtMs = book.addedAtMs,
+                                        inHome = book.inHome
                                     )
                                 }
                                 savePersistedImports(
@@ -995,7 +1065,15 @@ private fun ReaderSyncScreen() {
                                         homeLibraryView = homeLibraryView.name,
                                         homeCoverAspect = homeCoverAspect.name,
                                         homeLibrarySort = homeLibrarySort.name,
-                                        dictionaries = dictionaryRefs
+                                        shelfLibraryView = shelfLibraryView.name,
+                                        shelfLibraryCoverAspect = shelfLibraryCoverAspect.name,
+                                        shelfLibrarySort = shelfLibrarySort.name,
+                                        shelfLibraryOrder = shelfLibraryOrder,
+                                        dictionaries = dictionaryRefs,
+                                        shelves = normalizedShelfBookIds(
+                                            shelves = shelves,
+                                            validBookIds = readerBooks.mapTo(mutableSetOf()) { it.id }
+                                        )
                                     )
                                 )
                             }
@@ -1174,6 +1252,13 @@ private fun ReaderSyncScreen() {
             }
         }
     fun persistImportState(dictionaryRefsOverride: List<PersistedDictionaryRef> = dictionaryRefs) {
+        val effectiveLibraryOrder = reconcileShelfLibraryOrder(
+            order = shelfLibraryOrder,
+            booksInHomeOrder = readerBooks.map { it.id }
+        )
+        if (effectiveLibraryOrder != shelfLibraryOrder) {
+            shelfLibraryOrder = effectiveLibraryOrder
+        }
         val previous = loadPersistedImports(context)
         val previousByBookKey = previous.books.associateBy { persistedBookImportKey(it) }
         val persistedBooks = readerBooks.map { book ->
@@ -1207,7 +1292,8 @@ private fun ReaderSyncScreen() {
                 centerBookCoverAnchorYPx = book.centerBookCoverAdjustment?.anchorYPx,
                 // 0 = 未知（旧数据，或某些重建路径交上来的新 ReaderBook）：不许把磁盘上
                 // 已知的导入时间降级成 0，否则「最近」排序会静默塌回按书名排。
-                addedAtMs = book.addedAtMs.takeIf { it > 0L } ?: previousBook?.addedAtMs ?: 0L
+                addedAtMs = book.addedAtMs.takeIf { it > 0L } ?: previousBook?.addedAtMs ?: 0L,
+                inHome = book.inHome
             )
         }
         val previousSelectedSrt = previous.srtUri?.takeIf { it.isNotBlank() }
@@ -1235,7 +1321,15 @@ private fun ReaderSyncScreen() {
                 homeLibraryView = homeLibraryView.name,
                 homeCoverAspect = homeCoverAspect.name,
                 homeLibrarySort = homeLibrarySort.name,
-                dictionaries = dictionaryRefsOverride
+                shelfLibraryView = shelfLibraryView.name,
+                shelfLibraryCoverAspect = shelfLibraryCoverAspect.name,
+                shelfLibrarySort = shelfLibrarySort.name,
+                shelfLibraryOrder = effectiveLibraryOrder,
+                dictionaries = dictionaryRefsOverride,
+                shelves = normalizedShelfBookIds(
+                    shelves = shelves,
+                    validBookIds = readerBooks.mapTo(mutableSetOf()) { it.id }
+                )
             )
         )
     }
@@ -1255,6 +1349,207 @@ private fun ReaderSyncScreen() {
                     homeLibrarySort = nextSort.name
                 )
             )
+        }
+    }
+
+    fun persistShelfLibraryDisplaySettings(
+        nextView: HomeLibraryView = shelfLibraryView,
+        nextAspect: HomeCoverAspect = shelfLibraryCoverAspect,
+        nextSort: HomeLibrarySort = shelfLibrarySort
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val previous = loadPersistedImports(context)
+            savePersistedImports(
+                context = context,
+                state = previous.copy(
+                    shelfLibraryView = nextView.name,
+                    shelfLibraryCoverAspect = nextAspect.name,
+                    shelfLibrarySort = nextSort.name
+                )
+            )
+        }
+    }
+
+    fun persistShelves(nextShelves: List<BookShelf>) {
+        shelves = nextShelves
+        persistImportState()
+    }
+
+    fun clearBookSelectionState() {
+        selectedBookIds.clear()
+        isBookSelectionMode = false
+        shelfMoveMenuExpanded = false
+    }
+
+    fun switchHomeLibraryPage(page: HomeLibraryPage) {
+        if (page == HomeLibraryPage.LIBRARY && !shelfLibraryEnabled) return
+        homeLibraryPage = page
+        homeDisplayMenuExpanded = false
+        shelfLibraryDisplayMenuExpanded = false
+        clearBookSelectionState()
+        if (page == HomeLibraryPage.SHELF) {
+            activeShelfId = null
+        }
+    }
+
+    fun setShelfLibraryEnabled(enabled: Boolean) {
+        if (shelfLibraryEnabled == enabled) return
+        shelfLibraryEnabled = enabled
+        saveShelfLibraryEnabled(context, enabled)
+        if (!enabled) {
+            // 关闭后书架库入口不可用。主页在关闭状态下本来就不按 inHome 过滤，
+            // 所以这里不做破坏性迁移：重新开启时，原来的“只在书架库”标记仍然有效。
+            homeLibraryPage = HomeLibraryPage.SHELF
+            showShelfSettings = false
+            activeShelfId = null
+            shelfLibraryDisplayMenuExpanded = false
+            shelfLibraryCoverFocusEditMode = false
+            clearBookSelectionState()
+        }
+    }
+
+    fun openAddShelfDialogForSelection(moveSelection: Boolean) {
+        if (!shelfLibraryEnabled) return
+        addShelfName = ""
+        addShelfMoveSelection = moveSelection && selectedBookIds.isNotEmpty()
+        addShelfDialogVisible = true
+    }
+
+    fun confirmAddShelf() {
+        val selected = if (addShelfMoveSelection) selectedBookIds.toSet() else emptySet()
+        val next = if (selected.isEmpty()) {
+            addShelf(shelves, addShelfName)
+        } else {
+            createShelfAndMoveBooks(shelves, addShelfName, selected)
+        } ?: return
+        shelves = next
+        val created = next.lastOrNull()
+        if (created != null) {
+            activeShelfId = created.id
+            collapsedShelfIds = collapsedShelfIds - created.id
+        }
+        persistImportState()
+        addShelfDialogVisible = false
+        addShelfName = ""
+        addShelfMoveSelection = false
+        if (selected.isNotEmpty()) {
+            clearBookSelectionState()
+            exportStatus = context.getString(
+                R.string.shelf_status_created_with_books,
+                selected.size,
+                created?.name.orEmpty()
+            )
+        } else {
+            exportStatus = context.getString(R.string.shelf_status_created, created?.name.orEmpty())
+        }
+    }
+
+    fun createShelfDirect(name: String) {
+        val next = addShelf(shelves, name) ?: return
+        shelves = next
+        val created = next.lastOrNull()
+        if (created != null) {
+            activeShelfId = created.id
+            collapsedShelfIds = collapsedShelfIds - created.id
+        }
+        persistImportState()
+        exportStatus = context.getString(R.string.shelf_status_created, created?.name.orEmpty())
+    }
+
+    fun toggleShelfCollapsed(shelfKey: String) {
+        activeShelfId = if (shelfKey == "__uncategorized__") null else shelfKey
+        collapsedShelfIds = if (shelfKey in collapsedShelfIds) {
+            collapsedShelfIds - shelfKey
+        } else {
+            collapsedShelfIds + shelfKey
+        }
+    }
+
+    fun requestRenameShelf(shelf: BookShelf) {
+        renameShelfTarget = shelf
+        renameShelfInput = shelf.name
+    }
+
+    fun applyRenameShelf() {
+        val target = renameShelfTarget ?: return
+        val next = renameShelf(shelves, target.id, renameShelfInput) ?: return
+        persistShelves(next)
+        renameShelfTarget = null
+        renameShelfInput = ""
+    }
+
+    fun confirmDeleteShelf() {
+        val target = deleteShelfTarget ?: return
+        persistShelves(deleteShelf(shelves, target.id))
+        if (activeShelfId == target.id) activeShelfId = null
+        deleteShelfTarget = null
+        exportStatus = context.getString(R.string.shelf_status_deleted, target.name)
+    }
+
+    fun moveShelfBy(id: String, delta: Int) {
+        val index = shelves.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val next = moveShelfTo(shelves, index, index + delta) ?: return
+        persistShelves(next)
+    }
+
+    fun moveSelectedBooksToShelf(targetShelfId: String?) {
+        val ids = selectedBookIds.toSet()
+        if (ids.isEmpty()) return
+        persistShelves(moveBooksToShelf(shelves, ids, targetShelfId))
+        activeShelfId = targetShelfId
+        if (targetShelfId != null) {
+            collapsedShelfIds = collapsedShelfIds - targetShelfId
+        }
+        val targetName = shelves.firstOrNull { it.id == targetShelfId }?.name
+        exportStatus = if (targetName != null) {
+            context.getString(R.string.shelf_status_moved, ids.size, targetName)
+        } else {
+            context.getString(R.string.shelf_status_moved_unshelved, ids.size)
+        }
+        clearBookSelectionState()
+    }
+
+    fun moveBookInManualOrder(
+        bookId: String,
+        targetShelfId: String?,
+        targetBookId: String?,
+        placeAfter: Boolean
+    ) {
+        val order = shelfLibraryOrder.toMutableList()
+        if (bookId !in order) order.add(0, bookId)
+        val from = order.indexOfFirst { it == bookId }
+        if (from < 0) return
+        if (targetBookId == bookId) return
+        order.removeAt(from)
+        if (targetBookId != null) {
+            val target = order.indexOfFirst { it == targetBookId }
+            if (target >= 0) {
+                order.add((target + if (placeAfter) 1 else 0).coerceIn(0, order.size), bookId)
+            } else {
+                order.add(bookId)
+            }
+        } else {
+            order.add(bookId)
+        }
+        shelfLibraryOrder = order
+        shelves = moveBooksToShelf(shelves, setOf(bookId), targetShelfId)
+        if (targetShelfId != null) {
+            activeShelfId = targetShelfId
+            collapsedShelfIds = collapsedShelfIds - targetShelfId
+        }
+        persistImportState()
+    }
+
+    fun toggleShelfSelection(bookIds: Collection<String>) {
+        val selectable = bookIds.filter { id -> readerBooks.any { it.id == id } }.distinct()
+        if (selectable.isEmpty()) return
+        if (selectedBookIds.containsAll(selectable)) {
+            selectedBookIds.removeAll(selectable.toSet())
+        } else {
+            selectable.forEach { id ->
+                if (!selectedBookIds.contains(id)) selectedBookIds.add(id)
+            }
         }
     }
 
@@ -1550,26 +1845,42 @@ private fun ReaderSyncScreen() {
         renameTargetBookId = null
     }
 
-    fun upsertReaderBook(book: ReaderBook, activate: Boolean) {
+    fun upsertReaderBook(
+        book: ReaderBook,
+        activate: Boolean,
+        inHome: Boolean = true,
+        targetShelfId: String? = null
+    ) {
         // 已存在的书原位更新，保持存储顺序稳定（手动排序的依据）。
         // 新书插到最前而不是追加到末尾：手动排序下也能一眼看到刚导入的书
         //（与"重新关联字幕"那条路径一致）。「最近」排序不看这个顺序，它按
         // addedAtMs 与播放快照时间取较大者排。
+        val importedBook = book.copy(inHome = inHome)
         readerBooks = if (readerBooks.any { it.id == book.id }) {
             // 原位替换时保住导入时间：有些路径（重建/重新授权）会拿一个新构造的 ReaderBook
             // 过来，那上面的 addedAtMs 是 0，直接替换会让这本书在「最近」里掉到最后。
             readerBooks.map { current ->
                 if (current.id == book.id) {
-                    book.copy(addedAtMs = book.addedAtMs.takeIf { it > 0L } ?: current.addedAtMs)
+                    importedBook.copy(
+                        addedAtMs = importedBook.addedAtMs.takeIf { it > 0L } ?: current.addedAtMs
+                    )
                 } else {
                     current
                 }
             }
         } else {
-            listOf(book.copy(addedAtMs = System.currentTimeMillis())) + readerBooks
+            listOf(importedBook.copy(addedAtMs = System.currentTimeMillis())) + readerBooks
+        }
+        shelfLibraryOrder = listOf(book.id) + shelfLibraryOrder.filterNot { it == book.id }
+        if (targetShelfId != null) {
+            shelves = moveBooksToShelf(shelves, setOf(book.id), targetShelfId)
+            activeShelfId = targetShelfId
+            collapsedShelfIds = collapsedShelfIds - targetShelfId
         }
         if (activate) {
-            activateReaderBook(book, persist = true)
+            activateReaderBook(importedBook, persist = true)
+        } else {
+            persistImportState()
         }
     }
 
@@ -1584,6 +1895,7 @@ private fun ReaderSyncScreen() {
     fun clearBookSelection() {
         selectedBookIds.clear()
         isBookSelectionMode = false
+        shelfMoveMenuExpanded = false
     }
 
     fun enterBookSelectionMode() {
@@ -1593,6 +1905,13 @@ private fun ReaderSyncScreen() {
     fun removeBooksFromShelf(removeIds: Set<String>) {
         val remaining = readerBooks.filterNot { it.id in removeIds }
         readerBooks = remaining
+        // 书架是按 bookId 存的；删书后必须同步清掉内存里的 id，
+        // 否则计数和空书架提示会一直显示到下次重启。
+        shelves = normalizedShelfBookIds(
+            shelves = shelves,
+            validBookIds = remaining.mapTo(mutableSetOf()) { it.id }
+        )
+        shelfLibraryOrder = shelfLibraryOrder.filterNot { it in removeIds }
         if (selectedBookId in removeIds) {
             val next = remaining.firstOrNull()
             if (next != null) {
@@ -1732,6 +2051,12 @@ private fun ReaderSyncScreen() {
         val pickedEbookName = addBookEbookName
         val pickedEbookFormat = addBookEbookFormat
         val deleteSourceFilesForAutoMove = shouldAutoMove
+        val importToHome = !shelfLibraryEnabled || addBookImportToHome
+        val targetShelfId = if (shelfLibraryEnabled && homeLibraryPage == HomeLibraryPage.LIBRARY) {
+            activeShelfId
+        } else {
+            null
+        }
         logDebug(BOOK_IMPORT_MOVE_LOG_TAG) {
             "confirm autoMove=$shouldAutoMove deleteSourceFiles=$deleteSourceFilesForAutoMove " +
             "ebookOnly=$ebookOnlyImport " +
@@ -1784,7 +2109,12 @@ private fun ReaderSyncScreen() {
             }
             srtLoading = false
             importResult.onSuccess { (book, folderName, warning) ->
-                upsertReaderBook(book, activate = true)
+                upsertReaderBook(
+                    book = book,
+                    activate = true,
+                    inHome = importToHome,
+                    targetShelfId = targetShelfId
+                )
                 addBookDialogVisible = false
                 addBookAudioUri = null
                 addBookAudioName = null
@@ -1809,6 +2139,15 @@ private fun ReaderSyncScreen() {
                     if (!warning.isNullOrBlank()) {
                         append(' ')
                         append(warning)
+                    }
+                    val targetShelfName = shelves.firstOrNull { it.id == targetShelfId }?.name
+                    if (targetShelfName != null) {
+                        append(' ')
+                        append(context.getString(R.string.status_book_imported_to_shelf, targetShelfName))
+                    }
+                    if (!importToHome) {
+                        append(' ')
+                        append(context.getString(R.string.status_book_imported_library_only))
                     }
                 }
             }.onFailure { error ->
@@ -1873,6 +2212,8 @@ private fun ReaderSyncScreen() {
         val persistedAddedAtByImportKey = persistedState.books
             .filter { it.addedAtMs > 0L }
             .associate { persistedBookImportKey(it) to it.addedAtMs }
+        val persistedInHomeByImportKey = persistedState.books
+            .associate { persistedBookImportKey(it) to it.inHome }
         val previousSelectedId = selectedBookId
         scope.launch {
             srtLoading = true
@@ -1916,7 +2257,8 @@ private fun ReaderSyncScreen() {
                                 coverFocus = persistedFocus,
                                 startBookCoverAdjustment = persistedStartAdjustment,
                                 centerBookCoverAdjustment = persistedCenterAdjustment,
-                                addedAtMs = persistedAddedAt
+                                addedAtMs = persistedAddedAt,
+                                inHome = persistedInHomeByImportKey[readerBookImportKey(rebuilt)] ?: true
                             )
                         }.onSuccess { refreshedBooks += it }
                     }
@@ -1931,6 +2273,26 @@ private fun ReaderSyncScreen() {
                     return@onSuccess
                 }
                 readerBooks = books
+                val refreshedByImportKey = books.associateBy { readerBookImportKey(it) }
+                val shelfIdRemap = persistedState.books.mapNotNull { savedBook ->
+                    val refreshed = refreshedByImportKey[persistedBookImportKey(savedBook)]
+                        ?: return@mapNotNull null
+                    savedBook.id to refreshed.id
+                }.toMap()
+                val validBookIds = books.mapTo(mutableSetOf()) { it.id }
+                shelves = remapShelfBookIds(
+                    shelves = shelves,
+                    oldToNewBookId = shelfIdRemap,
+                    validBookIds = validBookIds
+                )
+                shelfLibraryOrder = reconcileShelfLibraryOrder(
+                    order = remapShelfLibraryOrder(
+                        order = shelfLibraryOrder,
+                        oldToNewBookId = shelfIdRemap,
+                        validBookIds = validBookIds
+                    ),
+                    booksInHomeOrder = books.map { it.id }
+                )
                 clearBookSelection()
                 val selected = books.firstOrNull { it.id == previousSelectedId } ?: books.first()
                 activateReaderBook(selected, persist = false)
@@ -2033,8 +2395,23 @@ private fun ReaderSyncScreen() {
         }
     }
 
+    LaunchedEffect(shelfLibraryEnabled) {
+        if (!shelfLibraryEnabled) {
+            showShelfSettings = false
+            if (homeLibraryPage == HomeLibraryPage.LIBRARY) {
+                homeLibraryPage = HomeLibraryPage.SHELF
+            }
+        }
+    }
+
     LaunchedEffect(activeSection) {
         closeMainLookupPopup()
+        if (activeSection != MiningSection.MAIN) {
+            clearBookSelection()
+            showShelfSettings = false
+            homeDisplayMenuExpanded = false
+            shelfLibraryDisplayMenuExpanded = false
+        }
         if (activeSection == MiningSection.COLLECTIONS) {
             refreshCollectedCues()
         }
@@ -2064,6 +2441,9 @@ private fun ReaderSyncScreen() {
                 queryTreeDisplayName(context, contentResolver, uri)
             }
         ebookFeatureEnabled = loadEbookFeatureEnabled(context)
+        shelfLibraryEnabled = loadShelfLibraryEnabled(context)
+        shelves = persisted.shelves
+        shelfLibraryOrder = persisted.shelfLibraryOrder
         autoMoveToAudiobookFolder = persisted.autoMoveToAudiobookFolder
         keepSourceFilesWhenAutoMove = persisted.keepSourceFilesWhenAutoMove
         importOnboardingCompleted = persisted.importOnboardingCompleted
@@ -2082,6 +2462,19 @@ private fun ReaderSyncScreen() {
             HomeLibrarySort.TITLE.name -> HomeLibrarySort.TITLE
             HomeLibrarySort.MANUAL.name -> HomeLibrarySort.MANUAL
             // 空值/未知值（含旧版本没写过这一项的情况）→ 默认"最近"
+            else -> HomeLibrarySort.RECENT
+        }
+        shelfLibraryView = when (persisted.shelfLibraryView.uppercase(Locale.ROOT)) {
+            HomeLibraryView.LIST.name -> HomeLibraryView.LIST
+            else -> HomeLibraryView.BOOKSHELF
+        }
+        shelfLibraryCoverAspect = when (persisted.shelfLibraryCoverAspect.uppercase(Locale.ROOT)) {
+            HomeCoverAspect.SQUARE.name -> HomeCoverAspect.SQUARE
+            else -> HomeCoverAspect.BOOK
+        }
+        shelfLibrarySort = when (persisted.shelfLibrarySort.uppercase(Locale.ROOT)) {
+            HomeLibrarySort.TITLE.name -> HomeLibrarySort.TITLE
+            HomeLibrarySort.MANUAL.name -> HomeLibrarySort.MANUAL
             else -> HomeLibrarySort.RECENT
         }
 
@@ -2129,7 +2522,8 @@ private fun ReaderSyncScreen() {
                                 startBookCoverAdjustment = persistedStartAdjustment,
                                 centerBookCoverAdjustment = persistedCenterAdjustment,
                                 // 与「刷新文件夹」同理：重建只还原文件信息，导入时间要跟着记录走。
-                                addedAtMs = savedBook.addedAtMs
+                                addedAtMs = savedBook.addedAtMs,
+                                inHome = savedBook.inHome
                             )
                         }.onSuccess { restoredBooks += it }
                             .onFailure {
@@ -2143,6 +2537,26 @@ private fun ReaderSyncScreen() {
             restoreBooksResult.onSuccess { (restoredBooks, failedBooks) ->
                 readerBooks = restoredBooks
                 val restoredById = restoredBooks.associateBy { it.id }
+                val restoredByImportKey = restoredBooks.associateBy { readerBookImportKey(it) }
+                val shelfIdRemap = persisted.books.mapNotNull { savedBook ->
+                    val restored = restoredByImportKey[persistedBookImportKey(savedBook)]
+                        ?: return@mapNotNull null
+                    savedBook.id to restored.id
+                }.toMap()
+                val validBookIds = restoredBooks.mapTo(mutableSetOf()) { it.id }
+                shelves = remapShelfBookIds(
+                    shelves = shelves,
+                    oldToNewBookId = shelfIdRemap,
+                    validBookIds = validBookIds
+                )
+                shelfLibraryOrder = reconcileShelfLibraryOrder(
+                    order = remapShelfLibraryOrder(
+                        order = shelfLibraryOrder,
+                        oldToNewBookId = shelfIdRemap,
+                        validBookIds = validBookIds
+                    ),
+                    booksInHomeOrder = restoredBooks.map { it.id }
+                )
                 val indexedBooks = persisted.books.map { savedBook ->
                     val restored = restoredById[savedBook.id] ?: return@map savedBook
                     savedBook.copy(
@@ -2158,7 +2572,7 @@ private fun ReaderSyncScreen() {
                         ) {
                             savePersistedImports(
                                 context = context,
-                                state = persisted.copy(books = indexedBooks)
+                                state = persisted.copy(books = indexedBooks, shelves = shelves)
                             )
                         }
                     }
@@ -2776,7 +3190,7 @@ private fun ReaderSyncScreen() {
         modifier = Modifier.fillMaxSize(),
         floatingActionButton = {
             when {
-                activeSection == MiningSection.MAIN -> {
+                activeSection == MiningSection.MAIN && !showShelfSettings -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FloatingActionButton(
                             onClick = { refreshBookshelfFromFolder() },
@@ -2791,6 +3205,7 @@ private fun ReaderSyncScreen() {
                         FloatingActionButton(
                             onClick = {
                                 ebookFeatureEnabled = loadEbookFeatureEnabled(context)
+                                addBookImportToHome = true
                                 addBookDialogVisible = true
                             }
                         ) {
@@ -2813,6 +3228,7 @@ private fun ReaderSyncScreen() {
             }
         },
         bottomBar = {
+            if (!showShelfSettings) {
             NavigationBar(
                 containerColor = hoshiBottomNavigationBackgroundColor(),
                 tonalElevation = 0.dp
@@ -2846,9 +3262,14 @@ private fun ReaderSyncScreen() {
                     label = { Text(stringResource(R.string.nav_settings)) }
                 )
             }
+            }
         }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
+            val shelfLibraryVisible = activeSection == MiningSection.MAIN &&
+                shelfLibraryEnabled &&
+                !showShelfSettings &&
+                homeLibraryPage == HomeLibraryPage.LIBRARY
             val mainContentModifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -2859,7 +3280,11 @@ private fun ReaderSyncScreen() {
                     bottom = 16.dp
                 )
                 .let { baseModifier ->
-                    if (activeSection == MiningSection.DICTIONARY) {
+                    if (
+                        activeSection == MiningSection.DICTIONARY ||
+                        (activeSection == MiningSection.MAIN &&
+                            (showShelfSettings || shelfLibraryVisible))
+                    ) {
                         baseModifier
                     } else {
                         baseModifier.verticalScroll(mainPageScrollState)
@@ -2868,6 +3293,43 @@ private fun ReaderSyncScreen() {
                 .onGloballyPositioned {
                     shelfViewportBounds = it.boundsInWindow()
                     shelfColumnCoords = it
+                }
+                // 左右滑在「我的书架 / 书架库」之间切换。只在主页-书架库这一层生效：
+                // 书架设置、多选、封面精调时让位给各自的拖拽/点击。
+                .pointerInput(
+                    shelfLibraryEnabled,
+                    homeLibraryPage,
+                    showShelfSettings,
+                    isBookSelectionMode,
+                    activeSection
+                ) {
+                    if (
+                        !shelfLibraryEnabled ||
+                        activeSection != MiningSection.MAIN ||
+                        showShelfSettings ||
+                        isBookSelectionMode
+                    ) {
+                        return@pointerInput
+                    }
+                    val threshold = 72.dp.toPx()
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            total += dragAmount
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            if (total <= -threshold && homeLibraryPage == HomeLibraryPage.SHELF) {
+                                switchHomeLibraryPage(HomeLibraryPage.LIBRARY)
+                            } else if (total >= threshold &&
+                                homeLibraryPage == HomeLibraryPage.LIBRARY
+                            ) {
+                                switchHomeLibraryPage(HomeLibraryPage.SHELF)
+                            }
+                        },
+                        onDragCancel = { total = 0f }
+                    )
                 }
                 // 手动排序拖拽观察器：不消费任何事件，仅把手指位置换算进内容坐标。
                 // 挂在滚动内容列节点上：该节点在内容滚动/视口裁剪时保持真实局部坐标
@@ -2894,7 +3356,9 @@ private fun ReaderSyncScreen() {
                 modifier = mainContentModifier,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+            if (!showShelfSettings) {
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+            }
 
             val adjustingBook = adjustingBookCoverId?.let { bookId ->
                 readerBooks.firstOrNull { it.id == bookId }
@@ -3642,13 +4106,167 @@ private fun ReaderSyncScreen() {
             }
 
             if (activeSection == MiningSection.MAIN) {
+                if (showShelfSettings && shelfLibraryEnabled) {
+                    ShelfSettingsPage(
+                        shelves = shelves,
+                        books = readerBooks,
+                        onBack = { showShelfSettings = false },
+                        onAddShelf = ::createShelfDirect,
+                        onRequestRename = ::requestRenameShelf,
+                        onRequestDelete = { deleteShelfTarget = it },
+                        onMoveUp = { moveShelfBy(it, -1) },
+                        onMoveDown = { moveShelfBy(it, 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                } else if (shelfLibraryEnabled && homeLibraryPage == HomeLibraryPage.LIBRARY) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ShelfLibraryHeaderEntry(
+                            enabled = true,
+                            active = true,
+                            selectedCount = selectedBookIds.size,
+                            onClick = {
+                                if (isBookSelectionMode) {
+                                    shelfMoveMenuExpanded = true
+                                } else {
+                                    showShelfSettings = true
+                                }
+                            },
+                            onLongClick = { openAddShelfDialogForSelection(false) },
+                            shelves = shelves,
+                            menuExpanded = shelfMoveMenuExpanded,
+                            onMenuDismiss = { shelfMoveMenuExpanded = false },
+                            onMoveToShelf = { targetShelfId ->
+                                moveSelectedBooksToShelf(targetShelfId)
+                            },
+                            onCreateShelf = { openAddShelfDialogForSelection(true) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isBookSelectionMode) {
+                                OutlinedButton(onClick = { requestDeleteSelectedBooks() }) {
+                                    Text(stringResource(R.string.home_delete_selected, selectedBookIds.size))
+                                }
+                                OutlinedButton(onClick = { clearBookSelection() }) {
+                                    Text(stringResource(R.string.home_cancel_selection))
+                                }
+                            } else {
+                                if (shelfLibraryCoverAspect == HomeCoverAspect.BOOK) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            shelfLibraryCoverFocusEditMode = !shelfLibraryCoverFocusEditMode
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (shelfLibraryCoverFocusEditMode) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Crop,
+                                            contentDescription = "Crop",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        shelfLibraryCoverFocusEditMode = false
+                                        enterBookSelectionMode()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Checklist,
+                                        contentDescription = stringResource(R.string.home_selected)
+                                    )
+                                }
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { shelfLibraryDisplayMenuExpanded = true }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MoreHoriz,
+                                            contentDescription = stringResource(R.string.home_display_menu)
+                                        )
+                                    }
+                                    LibraryDisplayMenu(
+                                        expanded = shelfLibraryDisplayMenuExpanded,
+                                        sort = shelfLibrarySort,
+                                        view = shelfLibraryView,
+                                        coverAspect = shelfLibraryCoverAspect,
+                                        onDismiss = { shelfLibraryDisplayMenuExpanded = false },
+                                        onSortChange = { nextSort ->
+                                            shelfLibrarySort = nextSort
+                                            persistShelfLibraryDisplaySettings(nextSort = nextSort)
+                                        },
+                                        onViewChange = { nextView ->
+                                            shelfLibraryView = nextView
+                                            persistShelfLibraryDisplaySettings(nextView = nextView)
+                                        },
+                                        onCoverAspectChange = { nextAspect ->
+                                            shelfLibraryCoverAspect = nextAspect
+                                            persistShelfLibraryDisplaySettings(nextAspect = nextAspect)
+                                            if (nextAspect != HomeCoverAspect.BOOK) {
+                                                shelfLibraryCoverFocusEditMode = false
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    ShelfLibraryPage(
+                        books = readerBooks,
+                        shelves = shelves,
+                        selectedBookIds = selectedBookIds.toSet(),
+                        isSelectionMode = isBookSelectionMode,
+                        snapshots = readerBookPlaybackSnapshots,
+                        coverAspect = shelfLibraryCoverAspect,
+                        sort = shelfLibrarySort,
+                        manualOrder = shelfLibraryOrder,
+                        view = shelfLibraryView,
+                        coverFocusEditMode = shelfLibraryCoverFocusEditMode,
+                        collapsedShelfIds = collapsedShelfIds,
+                        activeShelfId = activeShelfId,
+                        onToggleShelf = ::toggleShelfCollapsed,
+                        onShelfLongPress = ::requestRenameShelf,
+                        onToggleShelfBooks = ::toggleShelfSelection,
+                        onToggleBookSelection = ::toggleBookSelection,
+                        onMoveBookInManualOrder = ::moveBookInManualOrder,
+                        onOpenBook = { openReaderBook(it, persist = true) },
+                        onRenameBook = ::requestRenameBook,
+                        onToggleCoverFocus = ::toggleBookCoverFocus,
+                        onAdjustCover = { adjustingBookCoverId = it.id },
+                        onAddShelf = { openAddShelfDialogForSelection(false) },
+                        listState = shelfLibraryListState,
+                        statusText = when {
+                            srtLoading -> stringResource(R.string.bookreader_parsing_srt)
+                            srtError != null -> stringResource(
+                                R.string.bookreader_srt_error,
+                                srtError.orEmpty()
+                            )
+                            else -> exportStatus
+                        },
+                        statusIsError = srtError != null,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                // 书架库开启后，主页只显示勾了「同时导入主页」的书；
+                // 未勾选的书仍完整保存在书架库里（未分类或指定书架）。
+                val homeBooks = remember(readerBooks, shelfLibraryEnabled) {
+                    if (shelfLibraryEnabled) readerBooks.filter { it.inHome } else readerBooks
+                }
                 // 书架排序：最近阅读（播放快照时间） / 书名 / 手动（存储顺序）
-                val displayedBooks = remember(readerBooks, homeLibrarySort, readerBookPlaybackSnapshots) {
+                val displayedBooks = remember(homeBooks, homeLibrarySort, readerBookPlaybackSnapshots) {
                     when (homeLibrarySort) {
-                        HomeLibrarySort.TITLE -> readerBooks.sortedWith(
+                        HomeLibrarySort.TITLE -> homeBooks.sortedWith(
                             compareBy({ it.title.lowercase(Locale.ROOT) }, { it.id })
                         )
-                        HomeLibrarySort.RECENT -> readerBooks.sortedWith(
+                        HomeLibrarySort.RECENT -> homeBooks.sortedWith(
                             // 「最近」＝最近动过的：导入时间与播放快照时间取较大者。
                             // 刚导入还没播过的书以前没有快照，只能落到"没播过"那一组按书名排，
                             // 于是看着像沉在列表底部；现在它按导入时间参与排序，直接排在前面。
@@ -3656,7 +4274,7 @@ private fun ReaderSyncScreen() {
                                 maxOf(it.addedAtMs, readerBookPlaybackSnapshots[it.id]?.updatedAtMs ?: 0L)
                             }.thenBy { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
                         )
-                        HomeLibrarySort.MANUAL -> readerBooks
+                        HomeLibrarySort.MANUAL -> homeBooks
                     }
                 }
                 // ---- 手动排序拖拽（MANUAL 模式；延迟落位模型）----
@@ -3753,14 +4371,19 @@ private fun ReaderSyncScreen() {
 
                 // 松手落位：removeAt(起点) 后插入目标下标（与让位动画的终点一致）。
                 fun dropDragMove(fromId: String, targetIndex: Int) {
+                    // targetIndex 是「主页可见书」里的槽位；readerBooks 里可能还夹着
+                    // 只在书架库里的书，所以不能直接拿 targetIndex 当全量下标。
+                    val targetBookId = displayedBooks.getOrNull(targetIndex)?.id ?: return
                     val list = readerBooks.toMutableList()
                     val from = list.indexOfFirst { it.id == fromId }
-                    if (from >= 0 && targetIndex in list.indices && targetIndex != from) {
-                        val item = list.removeAt(from)
-                        list.add(targetIndex, item)
-                        readerBooks = list
-                        persistImportState()
-                    }
+                    if (from < 0 || fromId == targetBookId) return
+                    val movingDown = list.indexOfFirst { it.id == targetBookId } > from
+                    val item = list.removeAt(from)
+                    val target = list.indexOfFirst { it.id == targetBookId }
+                    if (target < 0) return
+                    list.add((target + if (movingDown) 1 else 0).coerceIn(0, list.size), item)
+                    readerBooks = list
+                    persistImportState()
                 }
 
                 /**
@@ -3959,7 +4582,26 @@ private fun ReaderSyncScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(stringResource(R.string.home_bookshelf_title), style = MaterialTheme.typography.titleMedium)
+                    ShelfLibraryHeaderEntry(
+                        enabled = shelfLibraryEnabled,
+                        active = false,
+                        selectedCount = selectedBookIds.size,
+                        onClick = {
+                            if (isBookSelectionMode) {
+                                shelfMoveMenuExpanded = true
+                            } else {
+                                switchHomeLibraryPage(HomeLibraryPage.LIBRARY)
+                            }
+                        },
+                        onLongClick = { openAddShelfDialogForSelection(false) },
+                        shelves = shelves,
+                        menuExpanded = shelfMoveMenuExpanded,
+                        onMenuDismiss = { shelfMoveMenuExpanded = false },
+                        onMoveToShelf = { targetShelfId ->
+                            moveSelectedBooksToShelf(targetShelfId)
+                        },
+                        onCreateShelf = { openAddShelfDialogForSelection(true) }
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isBookSelectionMode) {
                             OutlinedButton(onClick = { requestDeleteSelectedBooks() }) {
@@ -3968,8 +4610,7 @@ private fun ReaderSyncScreen() {
                             OutlinedButton(onClick = { clearBookSelection() }) {
                                 Text(stringResource(R.string.home_cancel_selection))
                             }
-                        }
-                        if (!isBookSelectionMode) {
+                        } else {
                             if (homeCoverAspect == HomeCoverAspect.BOOK) {
                                 OutlinedButton(
                                     onClick = { homeCoverFocusEditMode = !homeCoverFocusEditMode },
@@ -4008,79 +4649,34 @@ private fun ReaderSyncScreen() {
                                         contentDescription = stringResource(R.string.home_display_menu)
                                     )
                                 }
-                                DropdownMenu(
+                                LibraryDisplayMenu(
                                     expanded = homeDisplayMenuExpanded,
-                                    onDismissRequest = { homeDisplayMenuExpanded = false }
-                                ) {
-                                    HomeLibrarySort.entries.forEach { sort ->
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(homeSortLabelRes(sort))) },
-                                            leadingIcon = if (homeLibrarySort == sort) {
-                                                { Icon(Icons.Outlined.Check, contentDescription = null) }
-                                            } else {
-                                                null
-                                            },
-                                            onClick = {
-                                                homeLibrarySort = sort
-                                                persistHomeDisplaySettings(nextSort = sort)
-                                                homeDisplayMenuExpanded = false
-                                            }
-                                        )
+                                    sort = homeLibrarySort,
+                                    view = homeLibraryView,
+                                    coverAspect = homeCoverAspect,
+                                    onDismiss = { homeDisplayMenuExpanded = false },
+                                    onSortChange = { nextSort ->
+                                        homeLibrarySort = nextSort
+                                        persistHomeDisplaySettings(nextSort = nextSort)
+                                    },
+                                    onViewChange = { nextView ->
+                                        homeLibraryView = nextView
+                                        persistHomeDisplaySettings(nextView = nextView)
+                                    },
+                                    onCoverAspectChange = { nextAspect ->
+                                        homeCoverAspect = nextAspect
+                                        persistHomeDisplaySettings(nextAspect = nextAspect)
+                                        if (nextAspect != HomeCoverAspect.BOOK) {
+                                            homeCoverFocusEditMode = false
+                                        }
                                     }
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "${stringResource(R.string.home_display_menu)}：" +
-                                                    if (homeLibraryView == HomeLibraryView.BOOKSHELF) {
-                                                        stringResource(R.string.home_display_bookshelf)
-                                                    } else {
-                                                        stringResource(R.string.home_display_list)
-                                                    }
-                                            )
-                                        },
-                                        onClick = {
-                                            val nextView = if (homeLibraryView == HomeLibraryView.BOOKSHELF) {
-                                                HomeLibraryView.LIST
-                                            } else {
-                                                HomeLibraryView.BOOKSHELF
-                                            }
-                                            homeLibraryView = nextView
-                                            persistHomeDisplaySettings(nextView = nextView)
-                                            homeDisplayMenuExpanded = false
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (homeCoverAspect == HomeCoverAspect.BOOK) {
-                                                    stringResource(R.string.home_cover_aspect_book)
-                                                } else {
-                                                    stringResource(R.string.home_cover_aspect_square)
-                                                }
-                                            )
-                                        },
-                                        onClick = {
-                                            val nextAspect = if (homeCoverAspect == HomeCoverAspect.BOOK) {
-                                                HomeCoverAspect.SQUARE
-                                            } else {
-                                                HomeCoverAspect.BOOK
-                                            }
-                                            homeCoverAspect = nextAspect
-                                            persistHomeDisplaySettings(nextAspect = nextAspect)
-                                            if (nextAspect != HomeCoverAspect.BOOK) {
-                                                homeCoverFocusEditMode = false
-                                            }
-                                            homeDisplayMenuExpanded = false
-                                        }
-                                    )
-                                }
+                                )
                             }
                         }
                     }
                 }
 
-                if (readerBooks.isEmpty()) {
+                if (homeBooks.isEmpty()) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = hoshiPanelBackgroundColor())
@@ -4090,7 +4686,11 @@ private fun ReaderSyncScreen() {
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(stringResource(R.string.home_no_books))
-                            Text(stringResource(R.string.home_no_books_hint))
+                            if (readerBooks.isNotEmpty()) {
+                                Text(stringResource(R.string.home_no_books_library_only, readerBooks.size))
+                            } else {
+                                Text(stringResource(R.string.home_no_books_hint))
+                            }
                         }
                     }
                 } else if (homeLibraryView == HomeLibraryView.BOOKSHELF) {
@@ -4470,6 +5070,7 @@ private fun ReaderSyncScreen() {
                         }
                     }
                 }
+                }
             }
 
             if (activeSection == MiningSection.DICTIONARY) {
@@ -4730,6 +5331,8 @@ private fun ReaderSyncScreen() {
                         onControllerClick = { context.startActivity(Intent(context, ControllerSettingsActivity::class.java)) },
                         onAnkiClick = { context.startActivity(Intent(context, AnkiSettingsActivity::class.java)) },
                         onDictionaryClick = { context.startActivity(Intent(context, DictionarySettingsActivity::class.java)) },
+                        shelfLibraryEnabled = shelfLibraryEnabled,
+                        onShelfLibraryEnabledChange = ::setShelfLibraryEnabled,
                         onAdvancedOverlayClick = { context.startActivity(Intent(context, OverlaySettingsActivity::class.java)) },
                         onAdvancedStatisticsClick = { context.startActivity(Intent(context, StatisticsDemoActivity::class.java)) },
                         onAdvancedOtherClick = { context.startActivity(Intent(context, OtherSettingsActivity::class.java)) },
@@ -4848,6 +5451,122 @@ private fun ReaderSyncScreen() {
             )
         }
 
+        if (addShelfDialogVisible) {
+            val validation = validateShelfName(addShelfName, shelves)
+            AlertDialog(
+                onDismissRequest = { addShelfDialogVisible = false },
+                title = {
+                    Text(
+                        stringResource(
+                            if (addShelfMoveSelection) {
+                                R.string.shelf_new_shelf_menu
+                            } else {
+                                R.string.shelf_add_shelf
+                            }
+                        )
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = addShelfName,
+                            onValueChange = { addShelfName = it.take(40) },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.shelf_name_label)) },
+                            isError = validation == ShelfNameValidation.Duplicate,
+                            supportingText = if (validation == ShelfNameValidation.Duplicate) {
+                                { Text(stringResource(R.string.shelf_name_exists)) }
+                            } else {
+                                null
+                            }
+                        )
+                        if (addShelfMoveSelection && selectedBookIds.isNotEmpty()) {
+                            Text(
+                                text = stringResource(
+                                    R.string.shelf_move_selected_count,
+                                    selectedBookIds.size
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { addShelfDialogVisible = false }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = ::confirmAddShelf,
+                        enabled = validation == ShelfNameValidation.Valid
+                    ) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
+            )
+        }
+
+        renameShelfTarget?.let { target ->
+            val validation = validateShelfName(
+                name = renameShelfInput,
+                shelves = shelves,
+                excludingId = target.id
+            )
+            AlertDialog(
+                onDismissRequest = { renameShelfTarget = null },
+                title = { Text(stringResource(R.string.shelf_rename_shelf)) },
+                text = {
+                    OutlinedTextField(
+                        value = renameShelfInput,
+                        onValueChange = { renameShelfInput = it.take(40) },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.shelf_name_label)) },
+                        isError = validation == ShelfNameValidation.Duplicate,
+                        supportingText = if (validation == ShelfNameValidation.Duplicate) {
+                            { Text(stringResource(R.string.shelf_name_exists)) }
+                        } else {
+                            null
+                        }
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameShelfTarget = null }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = ::applyRenameShelf,
+                        enabled = validation == ShelfNameValidation.Valid
+                    ) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
+            )
+        }
+
+        deleteShelfTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteShelfTarget = null },
+                title = { Text(stringResource(R.string.shelf_delete_shelf)) },
+                text = {
+                    Text(stringResource(R.string.shelf_delete_message, target.name))
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteShelfTarget = null }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = ::confirmDeleteShelf) {
+                        Text(stringResource(R.string.common_delete))
+                    }
+                }
+            )
+        }
+
         if (importGuideVisible) {
             ImportGuideDialog(
                 onKeepOriginal = {
@@ -4933,6 +5652,17 @@ private fun ReaderSyncScreen() {
                 ebookName = addBookEbookName,
                 ebookUri = addBookEbookUri,
                 autoMoveToAudiobookFolder = autoMoveToAudiobookFolder,
+                shelfLibraryEnabled = shelfLibraryEnabled,
+                importToHome = addBookImportToHome,
+                onImportToHomeChange = { addBookImportToHome = it },
+                targetShelfName = if (
+                    shelfLibraryEnabled &&
+                    homeLibraryPage == HomeLibraryPage.LIBRARY
+                ) {
+                    shelves.firstOrNull { it.id == activeShelfId }?.name
+                } else {
+                    null
+                },
                 srtLoading = srtLoading,
                 onPickFolder = { pickBookFolderLauncher.launch(null) },
                 onClearFolderSelection = {
@@ -5440,7 +6170,7 @@ private fun SubtitleCue.toReaderSubtitleCue(): ReaderSubtitleCue {
 }
 
 @Composable
-private fun BookAttachmentBadges(
+internal fun BookAttachmentBadges(
     hasSubtitle: Boolean,
     hasEbook: Boolean,
     modifier: Modifier = Modifier
@@ -5487,7 +6217,7 @@ private fun BookAttachmentBadge(
 }
 
 @Composable
-private fun BookCoverThumbnail(
+internal fun BookCoverThumbnail(
     coverUri: Uri,
     modifier: Modifier = Modifier,
     coverFocus: HomeCoverCropFocus = HomeCoverCropFocus.CENTER,
