@@ -72,11 +72,10 @@ private fun isValidHoshiDictionaryDir(dir: File): Boolean {
 private fun inferHoshiDictionaryTypeFromPath(dir: File): HoshiDictionaryType? {
     var current: File? = dir
     while (current != null) {
-        when (current.name) {
-            HoshiDictionaryType.Term.directoryName -> return HoshiDictionaryType.Term
-            HoshiDictionaryType.Frequency.directoryName -> return HoshiDictionaryType.Frequency
-            HoshiDictionaryType.Pitch.directoryName -> return HoshiDictionaryType.Pitch
-        }
+        val directoryName = current.name
+        HoshiDictionaryType.entries
+            .firstOrNull { it.directoryName == directoryName }
+            ?.let { return it }
         current = current.parentFile
     }
     return null
@@ -108,13 +107,15 @@ private fun locateHoshiDictionaryDir(
             ?.firstOrNull()
 }
 
-internal fun classifyHoshiDictionaryType(result: HoshiImportResult): HoshiDictionaryType {
-    return when {
-        result.termCount > 0L -> HoshiDictionaryType.Term
-        result.frequencyCount > 0L -> HoshiDictionaryType.Frequency
-        result.pitchCount > 0L -> HoshiDictionaryType.Pitch
-        else -> error("Failed to detect dictionary type")
+internal fun detectHoshiDictionaryTypes(result: HoshiImportResult): List<HoshiDictionaryType> {
+    val types = buildList {
+        if (result.termCount > 0L) add(HoshiDictionaryType.Term)
+        if (result.frequencyCount > 0L) add(HoshiDictionaryType.Frequency)
+        if (result.pitchCount > 0L) add(HoshiDictionaryType.Pitch)
+        if (result.kanjiCount > 0L) add(HoshiDictionaryType.Kanji)
     }
+    check(types.isNotEmpty()) { "Failed to detect dictionary type" }
+    return types
 }
 
 private fun moveDictionaryDirectory(source: File, target: File) {
@@ -146,6 +147,20 @@ internal fun replaceDictionaryDirectory(staged: File, target: File) {
     }
 }
 
+internal fun hasHoshiKanjiDictionary(
+    context: Context,
+    dictionaries: List<PersistedDictionaryRef>,
+): Boolean {
+    return dictionaries.any { ref ->
+        val cacheKey = ref.cacheKey?.takeIf { it.isNotBlank() } ?: return@any false
+        val kanjiRoot = File(
+            File(dictionaryStorageDir(context, cacheKey), DICTIONARY_HOSHI_ROOT_DIR),
+            HoshiDictionaryType.Kanji.directoryName,
+        )
+        kanjiRoot.listFiles()?.any(::isValidHoshiDictionaryDir) == true
+    }
+}
+
 internal fun isLegacyDictionaryMediaDir(directory: File): Boolean =
     File(directory, "media_index.bin").isFile && !File(directory, "media.idx").isFile
 
@@ -162,14 +177,16 @@ private fun deleteDictionaryStorageDir(context: Context, cacheKey: String): Bool
     return runCatching { dir.deleteRecursively() }.getOrElse { false }
 }
 
-private fun clearHoshiLookupPreparation() {
+/**
+ * 唯一的查词状态失效入口：清掉"已准备"标记并销毁原生会话。
+ * 词典文件变化（导入/删除/重导）只由调用方在**数据版本 bump 的同一处**触发，
+ * 不要在文件操作里顺手调用——那样会出现"会话被销毁、版本没变、再也不会重建"的空查词。
+ */
+internal fun invalidateDictionaryLookupCaches() {
     synchronized(hoshiLookupPreparedLock) {
         hoshiLookupPreparedKey = null
     }
-}
-
-internal fun invalidateDictionaryLookupCaches() {
-    clearHoshiLookupPreparation()
+    HoshiDictionaryQuerySession.clear()
 }
 
 private data class HoshiDictionaryBinding(
@@ -183,20 +200,34 @@ private fun collectHoshiDictionaryBindings(
     dictionaries: List<LoadedDictionary>
 ): List<HoshiDictionaryBinding> {
     if (!HoshiNativeBridge.isAvailable) return emptyList()
-    return dictionaries.mapNotNull { dictionary ->
-        val cacheKey = dictionary.cacheKey.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val type = runCatching { HoshiDictionaryType.valueOf(dictionary.dictionaryType) }
-            .getOrDefault(HoshiDictionaryType.Term)
-        val requestedDir = locateHoshiDictionaryDir(context, cacheKey, type)
-        val dir = requestedDir
-            ?: locateHoshiDictionaryDir(context, cacheKey, null)
-            ?: return@mapNotNull null
-        val resolvedType = when {
-            requestedDir != null -> type
-            type != HoshiDictionaryType.Term -> type
-            else -> inferHoshiDictionaryTypeFromPath(dir) ?: type
+    return dictionaries.flatMap { dictionary ->
+        val cacheKey = dictionary.cacheKey.takeIf { it.isNotBlank() } ?: return@flatMap emptyList()
+        val bindings = HoshiDictionaryType.entries.mapNotNull { type ->
+            val dir = locateHoshiDictionaryDir(context, cacheKey, type) ?: return@mapNotNull null
+            HoshiDictionaryBinding(
+                dictionary = dictionary,
+                dictionaryDir = dir,
+                dictionaryType = type,
+            )
         }
-        HoshiDictionaryBinding(dictionary = dictionary, dictionaryDir = dir, dictionaryType = resolvedType)
+        if (bindings.isNotEmpty()) {
+            bindings
+        } else {
+            val fallback = locateHoshiDictionaryDir(context, cacheKey, null)
+            if (fallback == null) {
+                emptyList()
+            } else {
+                val type = runCatching { HoshiDictionaryType.valueOf(dictionary.dictionaryType) }
+                    .getOrDefault(HoshiDictionaryType.Term)
+                listOf(
+                    HoshiDictionaryBinding(
+                        dictionary = dictionary,
+                        dictionaryDir = fallback,
+                        dictionaryType = inferHoshiDictionaryTypeFromPath(fallback) ?: type,
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -208,32 +239,33 @@ private fun prepareHoshiLookupIfNeeded(bindings: List<HoshiDictionaryBinding>) {
     synchronized(hoshiLookupPreparedLock) {
         if (hoshiLookupPreparedKey == signature) return
         val prepareStartNs = SystemClock.elapsedRealtimeNanos()
-        val termBindings = ArrayList<HoshiDictionaryBinding>()
-        val freqBindings = ArrayList<HoshiDictionaryBinding>()
-        val pitchBindings = ArrayList<HoshiDictionaryBinding>()
-        bindings.forEach { binding ->
-            when (binding.dictionaryType) {
-                HoshiDictionaryType.Term -> termBindings += binding
-                HoshiDictionaryType.Frequency -> freqBindings += binding
-                HoshiDictionaryType.Pitch -> pitchBindings += binding
-            }
+        val pathsByType = HoshiDictionaryType.entries.associateWith { type ->
+            bindings
+                .filter { it.dictionaryType == type }
+                .map { it.dictionaryDir.absolutePath }
+                .toTypedArray()
         }
-        val termPaths = termBindings.map { it.dictionaryDir.absolutePath }.toTypedArray()
-        val freqPaths = freqBindings.map { it.dictionaryDir.absolutePath }.toTypedArray()
-        val pitchPaths = pitchBindings.map { it.dictionaryDir.absolutePath }.toTypedArray()
+        val termPaths = pathsByType.getValue(HoshiDictionaryType.Term)
+        val freqPaths = pathsByType.getValue(HoshiDictionaryType.Frequency)
+        val pitchPaths = pathsByType.getValue(HoshiDictionaryType.Pitch)
+        val kanjiPaths = pathsByType.getValue(HoshiDictionaryType.Kanji)
         logDebug(HOSHI_LOOKUP_PERF_LOG_TAG) {
             "rebuildQuery start dictCount=${bindings.size} signatureHash=${signature.hashCode()}"
         }
         logDebug("HoshiLookupPopup") {
-            "prepareHoshiLookup dictCount=${bindings.size} termPaths=${termPaths.size} freqPaths=${freqPaths.size} pitchPaths=${pitchPaths.size} " +
-                "terms=${termBindings.joinToString { it.dictionary.name }} " +
-                "freqs=${freqBindings.joinToString { it.dictionary.name }} " +
-                "pitches=${pitchBindings.joinToString { it.dictionary.name }}"
+            "prepareHoshiLookup dictCount=${bindings.size} termPaths=${termPaths.size} freqPaths=${freqPaths.size} pitchPaths=${pitchPaths.size} kanjiPaths=${kanjiPaths.size} " +
+                HoshiDictionaryType.entries.joinToString(separator = " ") { type ->
+                    val names = bindings
+                        .filter { it.dictionaryType == type }
+                        .joinToString { it.dictionary.name }
+                    "${type.name.lowercase()}=$names"
+                }
         }
         HoshiDictionaryQuerySession.rebuild(
             termPaths,
             freqPaths,
-            pitchPaths
+            pitchPaths,
+            kanjiPaths,
         )
         hoshiLookupPreparedKey = signature
         logDebug(HOSHI_LOOKUP_PERF_LOG_TAG) {
@@ -322,11 +354,8 @@ internal fun loadPersistedDictionaryFromStorage(
 
 internal fun deleteDictionaryStorage(context: Context, cacheKey: String): Boolean {
     if (cacheKey.isBlank()) return true
-    val storageDeleted = deleteDictionaryStorageDir(context, cacheKey)
-    if (storageDeleted) {
-        clearHoshiLookupPreparation()
-    }
-    return storageDeleted
+    // 只删文件。查词会话的失效由移除/替换词典的调用方在 bump 数据版本时统一处理。
+    return deleteDictionaryStorageDir(context, cacheKey)
 }
 
 internal fun importDictionaryFromZip(
@@ -340,7 +369,7 @@ internal fun importDictionaryFromZip(
     require(displayName.trim().lowercase(Locale.US).endsWith(".zip")) {
         "Only ZIP dictionaries are supported"
     }
-    val imported = importDictionaryZipWithHoshi(
+    return importDictionaryZipWithHoshi(
         context = context,
         contentResolver = contentResolver,
         uri = uri,
@@ -348,8 +377,6 @@ internal fun importDictionaryFromZip(
         cacheKey = cacheKey,
         onProgress = onProgress
     )
-    clearHoshiLookupPreparation()
-    return imported
 }
 
 private fun importDictionaryZipWithHoshi(
@@ -409,7 +436,6 @@ private fun importDictionaryZipWithHoshi(
 
         onProgress?.invoke(DictionaryImportProgress(stage = "导入辞典，可能需要几分钟", current = 0, total = 0))
         onProgress?.invoke(DictionaryImportProgress(stage = "整理辞典", current = 95, total = 100))
-        clearHoshiLookupPreparation()
         val lowRamImport = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
         val nativeStartNs = SystemClock.elapsedRealtimeNanos()
         val nativeResult = HoshiNativeBridge.importZip(
@@ -424,9 +450,10 @@ private fun importDictionaryZipWithHoshi(
             error(message)
         }
 
-        val dictionaryType = classifyHoshiDictionaryType(nativeResult)
+        val dictionaryTypes = detectHoshiDictionaryTypes(nativeResult)
+        val dictionaryType = dictionaryTypes.first()
         logDebug(HOSHI_LOOKUP_PERF_LOG_TAG) {
-            "native classify import uri=${uri} type=${dictionaryType.name}"
+            "native classify import uri=${uri} types=${dictionaryTypes.joinToString { it.name }}"
         }
         val stagedImportedDir = nativeResult.dictPath
             .takeIf { it.isNotBlank() }
@@ -436,12 +463,22 @@ private fun importDictionaryZipWithHoshi(
         require(stagedImportedDir.parentFile?.canonicalFile == stagingTypeRoot.canonicalFile) {
             "hoshidicts output escaped staging directory"
         }
-        val hoshiTypeRoot = File(hoshiRoot, dictionaryType.directoryName)
         val publishStartNs = SystemClock.elapsedRealtimeNanos()
-        replaceDictionaryDirectory(stagingTypeRoot, hoshiTypeRoot)
-        stagingTypeRoot = null
+        dictionaryTypes.forEach { type ->
+            val typeRoot = File(hoshiRoot, type.directoryName)
+            val publishParent = File(hoshiRoot, ".publish-${UUID.randomUUID()}").also(File::mkdirs)
+            try {
+                stagedImportedDir.copyRecursively(
+                    File(publishParent, stagedImportedDir.name),
+                    overwrite = true,
+                )
+                replaceDictionaryDirectory(publishParent, typeRoot)
+            } finally {
+                publishParent.deleteRecursively()
+            }
+        }
         val publishMs = (SystemClock.elapsedRealtimeNanos() - publishStartNs) / 1_000_000L
-        val importedDir = File(hoshiTypeRoot, stagedImportedDir.name)
+        val importedDir = File(File(hoshiRoot, dictionaryType.directoryName), stagedImportedDir.name)
             .takeIf(::isValidHoshiDictionaryDir)
             ?: error("hoshidicts output not found after publish")
 
@@ -458,10 +495,11 @@ private fun importDictionaryZipWithHoshi(
                 null
             }
         }.getOrNull()
-        val entryCount = (nativeResult.termCount.takeIf { it > 0L } ?: nativeResult.metaCount)
-            .coerceAtLeast(0L)
-            .coerceAtMost(Int.MAX_VALUE.toLong())
-            .toInt()
+        val entryCount = (listOf(
+            nativeResult.termCount,
+            nativeResult.metaCount,
+            nativeResult.kanjiCount,
+        ).maxOrNull() ?: 0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
         onProgress?.invoke(DictionaryImportProgress(stage = "完成", current = 100, total = 100))
         val totalMs = (SystemClock.elapsedRealtimeNanos() - totalStartNs) / 1_000_000L

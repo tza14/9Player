@@ -175,6 +175,14 @@
     <string name="reader_no_prev_page">This is the first page</string>
     <string name="dictionary_import_stage_done">Done</string>
     <string name="dictionary_display_settings">Display settings</string>
+    <string name="dictionary_stroke_font_title">Stroke-order font</string>
+    <string name="dictionary_stroke_font_description">Download the stroke-order font for kanji dictionaries (about 18 MB).</string>
+    <string name="dictionary_stroke_font_download">Download stroke-order font</string>
+    <string name="dictionary_stroke_font_downloading">Downloading…</string>
+    <string name="dictionary_stroke_font_installed">Installed</string>
+    <string name="dictionary_stroke_font_failed">Download failed: %1$s</string>
+    <string name="dictionary_stroke_font_confirm_title">Download stroke-order font</string>
+    <string name="dictionary_stroke_font_confirm_message">This downloads the KanjiStrokeOrders font (about 18 MB). Continue?</string>
     <string name="dictionary_collapse_expand_all">Expand all</string>
     <string name="dictionary_collapse_collapse_all">Collapse all</string>
     <string name="dictionary_collapse_custom_configure">Configure default-collapsed dictionaries (%1$d)</string>
@@ -282,7 +290,6 @@
     <string name="status_restore_books_failed_count">%1$d books failed to restore.</string>
     <string name="status_restore_book_failed">Failed to restore books: %1$s</string>
     <string name="status_restore_bookshelf_failed">Failed to restore bookshelf.</string>
-    <string name="status_duplicate_dictionary">This dictionary has already been imported. Do not import it again.</string>
     <string name="status_duplicate_dictionary_detected">Duplicate dictionary detected: %1$s</string>
     <string name="error_anki_not_installed">AnkiDroid is not installed.</string>
     <string name="error_anki_api_unavailable">AnkiDroid is installed, but its API is unavailable. Open AnkiDroid once, enable the API if needed, then retry.</string>

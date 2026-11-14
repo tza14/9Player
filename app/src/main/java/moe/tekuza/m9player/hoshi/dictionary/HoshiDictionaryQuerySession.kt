@@ -14,12 +14,19 @@ internal object HoshiDictionaryQuerySession {
         termPaths: Array<String>,
         frequencyPaths: Array<String>,
         pitchPaths: Array<String>,
+        kanjiPaths: Array<String>,
     ) {
         synchronized(rebuildLock) {
             val nextSession = HoshiDicts.createLookupObject()
             var committed = false
             try {
-                HoshiDicts.rebuildQuery(nextSession, termPaths, frequencyPaths, pitchPaths)
+                HoshiDicts.rebuildQuery(
+                    nextSession,
+                    termPaths,
+                    frequencyPaths,
+                    pitchPaths,
+                    kanjiPaths,
+                )
                 val previousSession = queryLock.write {
                     val previous = currentSession
                     currentSession = nextSession
@@ -33,8 +40,21 @@ internal object HoshiDictionaryQuerySession {
         }
     }
 
+    fun clear() {
+        val previous = queryLock.write {
+            val session = currentSession
+            currentSession = null
+            session
+        }
+        previous?.let(HoshiDicts::destroyLookupObject)
+    }
+
     fun lookup(text: String, maxResults: Int, scanLength: Int) = queryLock.read {
         currentSession?.let { HoshiDicts.lookup(it, text, maxResults, scanLength).toList() }.orEmpty()
+    }
+
+    fun queryKanji(character: String) = queryLock.read {
+        currentSession?.let { HoshiDicts.queryKanji(it, character) }
     }
 
     fun getStyles() = queryLock.read {

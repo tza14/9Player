@@ -182,6 +182,14 @@
     <string name="reader_no_prev_page">已经是第一页</string>
     <string name="dictionary_import_stage_done">完成</string>
     <string name="dictionary_display_settings">显示设置</string>
+    <string name="dictionary_stroke_font_title">笔顺字体</string>
+    <string name="dictionary_stroke_font_description">为汉字词典下载笔顺字体（约 18 MB）。</string>
+    <string name="dictionary_stroke_font_download">下载笔顺字体</string>
+    <string name="dictionary_stroke_font_downloading">正在下载…</string>
+    <string name="dictionary_stroke_font_installed">已安装</string>
+    <string name="dictionary_stroke_font_failed">下载失败：%1$s</string>
+    <string name="dictionary_stroke_font_confirm_title">下载笔顺字体</string>
+    <string name="dictionary_stroke_font_confirm_message">将下载 KanjiStrokeOrders 字体（约 18 MB）。确定继续？</string>
     <string name="dictionary_collapse_expand_all">全部展开</string>
     <string name="dictionary_collapse_collapse_all">全部折叠</string>
     <string name="dictionary_collapse_custom_configure">配置默认折叠辞典（%1$d）</string>
@@ -288,7 +296,6 @@
     <string name="status_restore_books_failed_count">恢复书籍时有 %1$d 本失败。</string>
     <string name="status_restore_book_failed">恢复书籍失败：%1$s</string>
     <string name="status_restore_bookshelf_failed">恢复书架失败。</string>
-    <string name="status_duplicate_dictionary">该辞典已导入，请勿重复导入。</string>
     <string name="status_duplicate_dictionary_detected">检测到重复辞典：%1$s</string>
     <string name="error_anki_not_installed">AnkiDroid is not installed.</string>
     <string name="error_anki_api_unavailable">AnkiDroid is installed, but its API is unavailable. Open AnkiDroid once, enable the API if needed, then retry.</string>

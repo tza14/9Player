@@ -9,22 +9,41 @@ import java.nio.file.Files
 
 class DictionarySqlStoreTest {
     @Test
-    fun nativeImportCountsClassifyDictionaryType() {
-        fun result(term: Long = 0, frequency: Long = 0, pitch: Long = 0) = HoshiImportResult(
-            success = true,
-            title = "test",
-            termCount = term,
-            metaCount = frequency + pitch,
-            frequencyCount = frequency,
-            pitchCount = pitch,
-            mediaCount = 0,
-            dictPath = "",
-            errors = emptyList()
-        )
+    fun nativeImportCountsDetectDictionaryTypes() {
+        fun result(term: Long = 0, frequency: Long = 0, pitch: Long = 0, kanji: Long = 0) =
+            HoshiImportResult(
+                success = true,
+                title = "test",
+                termCount = term,
+                metaCount = frequency + pitch,
+                frequencyCount = frequency,
+                pitchCount = pitch,
+                kanjiCount = kanji,
+                mediaCount = 0,
+                dictPath = "",
+                errors = emptyList()
+            )
 
-        assertEquals(HoshiDictionaryType.Term, classifyHoshiDictionaryType(result(term = 1, frequency = 1)))
-        assertEquals(HoshiDictionaryType.Frequency, classifyHoshiDictionaryType(result(frequency = 1, pitch = 1)))
-        assertEquals(HoshiDictionaryType.Pitch, classifyHoshiDictionaryType(result(pitch = 1)))
+        assertEquals(
+            HoshiDictionaryType.Term,
+            detectHoshiDictionaryTypes(result(term = 1, frequency = 1)).first()
+        )
+        assertEquals(
+            HoshiDictionaryType.Frequency,
+            detectHoshiDictionaryTypes(result(frequency = 1, pitch = 1)).first()
+        )
+        assertEquals(
+            HoshiDictionaryType.Pitch,
+            detectHoshiDictionaryTypes(result(pitch = 1)).first()
+        )
+        assertEquals(
+            HoshiDictionaryType.Kanji,
+            detectHoshiDictionaryTypes(result(kanji = 1)).first()
+        )
+        assertEquals(
+            listOf(HoshiDictionaryType.Term, HoshiDictionaryType.Kanji),
+            detectHoshiDictionaryTypes(result(term = 1, kanji = 1))
+        )
     }
 
     @Test

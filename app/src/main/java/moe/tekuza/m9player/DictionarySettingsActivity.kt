@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import moe.tekuza.m9player.hoshi.features.dictionary.DictionarySettings
 import moe.tekuza.m9player.hoshi.features.dictionary.cleanupCollapsedDictionaries
 import moe.tekuza.m9player.hoshi.features.dictionary.loadDictionarySettings
@@ -88,6 +90,14 @@ private fun DictionarySettingsScreen(onBack: () -> Unit) {
     var uiConfig by remember { mutableStateOf(loadDictionaryUiConfig(context)) }
     var dictionarySettings by remember { mutableStateOf(loadDictionarySettings(context)) }
     var destination by remember { mutableStateOf(DictionarySettingsDestination.Home) }
+    var strokeFontInstalled by remember { mutableStateOf(KanjiStrokeOrderFont.isInstalled(context)) }
+    var strokeFontInstalling by remember { mutableStateOf(false) }
+    var strokeFontError by remember { mutableStateOf<String?>(null) }
+    var showStrokeFontConfirm by remember { mutableStateOf(false) }
+    val hasKanjiDictionary = hasHoshiKanjiDictionary(
+        context,
+        dictionaryRefs.filter { it.enabled },
+    )
 
     fun persistDictionarySettings(next: DictionarySettings) {
         val normalized = next.normalized()
@@ -236,6 +246,45 @@ private fun DictionarySettingsScreen(onBack: () -> Unit) {
                 }
             )
 
+            if (hasKanjiDictionary) {
+                KanjiStrokeOrderFontCard(
+                    installed = strokeFontInstalled,
+                    installing = strokeFontInstalling,
+                    error = strokeFontError,
+                    onDownloadClick = { showStrokeFontConfirm = true },
+                )
+            }
+
+            if (showStrokeFontConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showStrokeFontConfirm = false },
+                    title = { Text(stringResource(R.string.dictionary_stroke_font_confirm_title)) },
+                    text = { Text(stringResource(R.string.dictionary_stroke_font_confirm_message)) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showStrokeFontConfirm = false
+                                strokeFontInstalling = true
+                                strokeFontError = null
+                                scope.launch {
+                                    val result = KanjiStrokeOrderFont.install(context)
+                                    strokeFontInstalling = false
+                                    strokeFontInstalled = result.isSuccess
+                                    strokeFontError = result.exceptionOrNull()?.message
+                                }
+                            }
+                        ) {
+                            Text(stringResource(R.string.dictionary_stroke_font_download))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showStrokeFontConfirm = false }) {
+                            Text(stringResource(android.R.string.cancel))
+                        }
+                    }
+                )
+            }
+
             DictionaryManagementCard(
                 context = context,
                 dictionaryScrollState = dictionaryScrollState,
@@ -311,6 +360,61 @@ private fun DictionaryDisplaySettingsCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(stringResource(R.string.dictionary_custom_css))
+            }
+        }
+    }
+}
+
+@Composable
+private fun KanjiStrokeOrderFontCard(
+    installed: Boolean,
+    installing: Boolean,
+    error: String?,
+    onDownloadClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = hoshiCardBackgroundColor())
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.dictionary_stroke_font_title),
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = stringResource(R.string.dictionary_stroke_font_description),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (installed) {
+                Text(
+                    text = stringResource(R.string.dictionary_stroke_font_installed),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                OutlinedButton(
+                    onClick = onDownloadClick,
+                    enabled = !installing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (installing) {
+                            stringResource(R.string.dictionary_stroke_font_downloading)
+                        } else {
+                            stringResource(R.string.dictionary_stroke_font_download)
+                        }
+                    )
+                }
+            }
+            if (error != null) {
+                Text(
+                    text = stringResource(R.string.dictionary_stroke_font_failed, error),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
     }

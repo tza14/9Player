@@ -1,6 +1,7 @@
 package moe.tekuza.m9player.hoshi.features.dictionary
 
 import android.content.Context
+import de.manhhao.hoshi.KanjiResult
 import de.manhhao.hoshi.LookupResult
 import moe.tekuza.m9player.AudiobookSettingsConfig
 import moe.tekuza.m9player.logDebug
@@ -34,6 +35,24 @@ internal data class LookupPopupAssets(
 }
 
 internal object LookupPopupHtml {
+    fun kanjiJsonString(result: KanjiResult): String {
+        return JSONObject().apply {
+            put("character", result.character)
+            put("entries", JSONArray().apply {
+                result.entries.forEach { entry ->
+                    put(JSONObject().apply {
+                        put("dictName", entry.dictName)
+                        put("onyomi", entry.onyomi)
+                        put("kunyomi", entry.kunyomi)
+                        put("meanings", JSONArray().apply {
+                            entry.definitions.forEach { put(it) }
+                        })
+                    })
+                }
+            })
+        }.toString()
+    }
+
     fun render(
         results: List<LookupResult>,
         assets: LookupPopupAssets? = null,
@@ -241,6 +260,13 @@ internal object LookupPopupHtml {
                                     return window.HoshiPopup.lookupRedirectAt(JSON.stringify(payload));
                                 }
                                 return 0;
+                            } },
+                            kanjiRedirect: { postMessage: async function(character) {
+                                if (window.HoshiPopup && window.HoshiPopup.kanjiRedirect) {
+                                    var json = window.HoshiPopup.kanjiRedirect(character);
+                                    return json ? JSON.parse(json) : null;
+                                }
+                                return null;
                             } }
                         }
                     };

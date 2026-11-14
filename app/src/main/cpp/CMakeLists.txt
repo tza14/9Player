@@ -7,13 +7,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(HOSHIDICTS_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/hoshidicts)
 
-file(READ ${HOSHIDICTS_ROOT}/external/kanji-processor/src/full_list.json KANJI_MAPPING_JSON)
-configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/kanji_mapping_data.hpp.in
-    ${CMAKE_CURRENT_BINARY_DIR}/generated/kanji_mapping_data.hpp
-    @ONLY
-)
-
 set(CMAKE_DISABLE_TESTING ON CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -41,6 +34,7 @@ add_library(hoshidicts_core STATIC
     ${HOSHIDICTS_ROOT}/src/zip/zip.cpp
     ${HOSHIDICTS_ROOT}/src/json/yomitan_parser.cpp
     ${HOSHIDICTS_ROOT}/src/text_processor/text_processor.cpp
+    ${HOSHIDICTS_ROOT}/src/text_processor/kanji_variants.cpp
     ${HOSHIDICTS_ROOT}/src/deinflector.cpp
     ${HOSHIDICTS_ROOT}/src/query.cpp
     ${HOSHIDICTS_ROOT}/src/lookup.cpp
@@ -51,7 +45,6 @@ target_include_directories(hoshidicts_core PUBLIC
     ${HOSHIDICTS_ROOT}/src
     ${HOSHIDICTS_ROOT}/external/utfcpp/source
     ${HOSHIDICTS_ROOT}/external/xxHash
-    ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 
 target_link_libraries(hoshidicts_core PRIVATE

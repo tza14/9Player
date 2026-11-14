@@ -7,9 +7,13 @@ template <>
 struct glz::meta<Index> {
   using T = Index;
   static constexpr auto value =
-      object("title", glz::raw_string<&T::title>, "revision", glz::raw_string<&T::revision>, "format", &T::format,
-             "isUpdatable", &T::isUpdatable, "indexUrl", glz::raw_string<&T::indexUrl>, "downloadUrl",
-             glz::raw_string<&T::downloadUrl>);
+      object("title", glz::raw_string<&T::title>, "format", &T::format, "version", &T::version,
+             "revision", glz::raw_string<&T::revision>, "minimumYomitanVersion", glz::raw_string<&T::minimumYomitanVersion>,
+             "sequenced", &T::sequenced, "isUpdatable", &T::isUpdatable, "indexUrl", glz::raw_string<&T::indexUrl>,
+             "downloadUrl", glz::raw_string<&T::downloadUrl>, "author", glz::raw_string<&T::author>,
+             "url", glz::raw_string<&T::url>, "description", glz::raw_string<&T::description>,
+             "attribution", glz::raw_string<&T::attribution>, "sourceLanguage", glz::raw_string<&T::sourceLanguage>,
+             "targetLanguage", glz::raw_string<&T::targetLanguage>, "frequencyMode", glz::raw_string<&T::frequencyMode>);
 };
 
 template <>
@@ -26,10 +30,24 @@ struct glz::meta<Meta> {
   static constexpr auto value = array(glz::raw_string<&T::expression>, glz::raw_string<&T::mode>, &T::data);
 };
 
+template <>
+struct glz::meta<Kanji> {
+  using T = Kanji;
+  static constexpr auto value = array(glz::raw_string<&T::character>, glz::raw_string<&T::onyomi>,
+                                      glz::raw_string<&T::kunyomi>, glz::raw_string<&T::tags>, &T::definitions, &T::stats);
+};
+
+template <>
+struct glz::meta<Tag> {
+  using T = Tag;
+  static constexpr auto value =
+      array(glz::raw_string<&T::name>, glz::raw_string<&T::category>, &T::order, glz::raw_string<&T::notes>, &T::score);
+};
+
 namespace internal {
 struct FrequencyValue {
   int value;
-  std::string display_value;
+  std::optional<std::string> display_value;
 };
 
 struct RawFrequencyFlat {
@@ -44,12 +62,23 @@ struct RawFrequency {
 };
 
 struct PitchesArray {
-  int position = 0;
+  std::variant<int, std::string> position;
+  std::optional<std::variant<int, std::vector<int>>> nasal;
+  std::optional<std::variant<int, std::vector<int>>> devoice;
 };
 
 struct RawPitch {
   std::string_view reading;
   std::vector<PitchesArray> pitches;
+};
+
+struct TranscriptionsArray {
+  std::string_view ipa;
+};
+
+struct RawIPA {
+  std::string_view reading;
+  std::vector<TranscriptionsArray> transcriptions;
 };
 };
 
@@ -74,13 +103,25 @@ struct glz::meta<internal::RawFrequency> {
 template <>
 struct glz::meta<internal::PitchesArray> {
   using T = internal::PitchesArray;
-  static constexpr auto value = object("position", &T::position);
+  static constexpr auto value = object("position", &T::position, "nasal", &T::nasal, "devoice", &T::devoice);
 };
 
 template <>
 struct glz::meta<internal::RawPitch> {
   using T = internal::RawPitch;
   static constexpr auto value = object("reading", glz::raw_string<&T::reading>, "pitches", &T::pitches);
+};
+
+template <>
+struct glz::meta<internal::TranscriptionsArray> {
+  using T = internal::TranscriptionsArray;
+  static constexpr auto value = object("ipa", glz::raw_string<&T::ipa>);
+};
+
+template <>
+struct glz::meta<internal::RawIPA> {
+  using T = internal::RawIPA;
+  static constexpr auto value = object("reading", glz::raw_string<&T::reading>, "transcriptions", &T::transcriptions);
 };
 
 bool yomitan_parser::parse_index(std::string_view content, Index& out) {
@@ -98,6 +139,16 @@ bool yomitan_parser::parse_meta_bank(std::string_view content, std::vector<Meta>
   return !error;
 }
 
+bool yomitan_parser::parse_kanji_bank(std::string_view content, std::vector<Kanji>& out) {
+  auto error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = false}>(out, content);
+  return !error;
+}
+
+bool yomitan_parser::parse_tag_bank(std::string_view content, std::vector<Tag>& out) {
+  auto error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = false}>(out, content);
+  return !error;
+}
+
 bool yomitan_parser::parse_frequency(std::string_view content, ParsedFrequency& out) {
   internal::RawFrequencyFlat parsed_flat;
   auto error =
@@ -111,6 +162,9 @@ bool yomitan_parser::parse_frequency(std::string_view content, ParsedFrequency& 
 
   int val;
   error = glz::read_json(val, content);
+  if (error) {
+    error = glz::read<glz::opt_on<glz::opts{}, glz::quoted_num_opt_tag{}>()>(val, content);
+  }
   if (!error) {
     out.value = val;
     out.display_value = std::to_string(val);
@@ -119,7 +173,7 @@ bool yomitan_parser::parse_frequency(std::string_view content, ParsedFrequency& 
   }
 
   internal::RawFrequency parsed;
-  error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = false}>(parsed, content);
+  error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = true}>(parsed, content);
   if (error) {
     return false;
   }
@@ -132,20 +186,50 @@ bool yomitan_parser::parse_frequency(std::string_view content, ParsedFrequency& 
   } else {
     auto& freq = std::get<internal::FrequencyValue>(parsed.frequency);
     out.value = freq.value;
-    out.display_value = freq.display_value.empty() ? std::to_string(freq.value) : freq.display_value;
+    out.display_value = freq.display_value.value_or(std::to_string(freq.value));
   }
   return true;
 }
 
 bool yomitan_parser::parse_pitch(std::string_view content, ParsedPitch& out) {
   internal::RawPitch parsed;
+  auto error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = true}>(parsed, content);
+  if (error) {
+    return false;
+  }
+
+  auto to_number_array = [](const std::optional<std::variant<int, std::vector<int>>>& value) -> std::vector<int> {
+    if (!value) {
+      return {};
+    }
+    if (std::holds_alternative<int>(*value)) {
+      return {std::get<int>(*value)};
+    }
+    return std::get<std::vector<int>>(*value);
+  };
+
+  out.reading = parsed.reading;
+  for (auto& pitch : parsed.pitches) {
+    ParsedAccent accent{.nasal = to_number_array(pitch.nasal), .devoice = to_number_array(pitch.devoice)};
+    if (std::holds_alternative<int>(pitch.position)) {
+      accent.position = std::get<int>(pitch.position);
+    } else {
+      accent.pattern = std::move(std::get<std::string>(pitch.position));
+    }
+    out.pitches.emplace_back(std::move(accent));
+  }
+  return true;
+}
+
+bool yomitan_parser::parse_ipa(std::string_view content, ParsedPitch& out) {
+  internal::RawIPA parsed;
   auto error = glz::read<glz::opts{.error_on_unknown_keys = false, .error_on_missing_keys = false}>(parsed, content);
   if (error) {
     return false;
   }
 
   out.reading = parsed.reading;
-  out.pitches =
-      parsed.pitches | std::views::transform(&internal::PitchesArray::position) | std::ranges::to<std::vector>();
+  out.transcriptions =
+      parsed.transcriptions | std::views::transform(&internal::TranscriptionsArray::ipa) | std::ranges::to<std::vector>();
   return true;
 }

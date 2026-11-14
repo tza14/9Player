@@ -16,6 +16,9 @@ object LookupEngine {
         }
     }
 
+    fun queryKanji(character: String): de.manhhao.hoshi.KanjiResult? =
+        HoshiDictionaryQuerySession.queryKanji(character)
+
     fun getStyles(): List<DictionaryStyle> =
         HoshiDictionaryQuerySession.getStyles()
 }

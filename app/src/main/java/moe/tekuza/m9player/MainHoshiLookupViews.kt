@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import de.manhhao.hoshi.LookupResult
+import moe.tekuza.m9player.hoshi.features.dictionary.KanjiFontRequestHandler
 import moe.tekuza.m9player.hoshi.features.dictionary.LookupPopupAssets
 import moe.tekuza.m9player.hoshi.features.dictionary.PopupLookupResultsHolder
 import moe.tekuza.m9player.hoshi.features.dictionary.PopupMessageWebViewClient
@@ -82,7 +83,11 @@ internal fun MainHoshiResultWebView(
                         ),
                         "HoshiPopup",
                     )
-                webViewClient = PopupMessageWebViewClient(callbackHolder, assets)
+                webViewClient = PopupMessageWebViewClient(
+                    callbackHolder = callbackHolder,
+                    assets = assets,
+                    fontRequestHandler = KanjiFontRequestHandler(context.applicationContext),
+                )
             }
         },
         update = { webView ->
@@ -91,7 +96,11 @@ internal fun MainHoshiResultWebView(
             offsetState.selectionOffsetY = selectionOffsetY
             offsetState.windowOffsetAdjustmentX = windowOffsetAdjustmentX
             offsetState.windowOffsetAdjustmentY = windowOffsetAdjustmentY
-            webView.webViewClient = PopupMessageWebViewClient(callbackHolder, assets)
+            webView.webViewClient = PopupMessageWebViewClient(
+                callbackHolder = callbackHolder,
+                assets = assets,
+                fontRequestHandler = KanjiFontRequestHandler(context.applicationContext),
+            )
             if (loadedHtml != html) {
                 lookupResultsHolder.results = results
                 loadedHtml = html

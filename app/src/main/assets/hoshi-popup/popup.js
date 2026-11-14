@@ -28,6 +28,18 @@ function getPopupSelectionText() {
     return window.hoshiSelection?.selection?.text || window.getSelection()?.toString() || '';
 }
 
+function wrapKanji(text) {
+    const nodes = [];
+    for (const ch of text) {
+        if (KANJI_PATTERN.test(ch)) {
+            nodes.push(el('span', { className: 'kanji-char', textContent: ch }));
+        } else {
+            nodes.push(document.createTextNode(ch));
+        }
+    }
+    return nodes;
+}
+
 function el(tag, props = {}, children = []) {
     const element = document.createElement(tag);
     for (const [key, value] of Object.entries(props)) {
@@ -227,11 +239,11 @@ function buildFuriganaEl(parent, expression, reading) {
     const segments = segmentFurigana(expression, reading);
     for (const [text, furigana] of segments) {
         if (furigana) {
-            const ruby = el('ruby', {}, [text]);
+            const ruby = el('ruby', {}, wrapKanji(text));
             ruby.appendChild(el('rt', { textContent: furigana }));
             parent.appendChild(ruby);
         } else {
-            parent.appendChild(document.createTextNode(text));
+            parent.append(...wrapKanji(text));
         }
     }
     return segments.length === 1 && segments[0][1];
@@ -1567,7 +1579,7 @@ function createEntryHeader(entry, idx) {
     if (reading && reading !== expression) {
         needsScroll = buildFuriganaEl(expressionSpan, expression, reading);
     } else {
-        expressionSpan.textContent = expression;
+        expressionSpan.append(...wrapKanji(expression));
     }
     if (needsScroll) {
         const expressionScroll = el('div', { className: 'expression-scroll' });
@@ -1634,15 +1646,19 @@ function createEntryHeader(entry, idx) {
     return header;
 }
 
-function createGlossarySection(dictName, contents, entryIdx) {
-    const details = el('details', { className: 'glossary-group' });
+function createDictionaryShell(dictName) {
     const collapsedDictionaries = Array.isArray(window.collapsedDictionaries) ? window.collapsedDictionaries : [];
+    const details = el('details', { className: 'glossary-group' });
     if (!collapsedDictionaries.includes(dictName)) {
         details.open = true;
     }
-
     const summary = el('summary', { className: 'dict-label' });
     summary.appendChild(el('span', { className: 'dict-name', textContent: dictName }));
+    return { details, summary };
+}
+
+function createGlossarySection(dictName, contents, entryIdx) {
+    const { details, summary } = createDictionaryShell(dictName);
     let timer = null, longPressed = false;
     const toggleSelection = () => {
         longPressed = true;
@@ -1783,21 +1799,17 @@ function flushPendingHistoryRestore() {
     appendPendingHistoryRestore(true);
 }
 
-function redirect(count) {
+function beginRedirect() {
     flushPendingHistoryRestore();
     resetDictionaryMediaObserver();
     backStack.push(snapshot());
     forwardStack.length = 0;
     window.lookupEntries = undefined;
-    window.entryCount = count;
     audioUrls = {};
     selectedDictionaries = {};
-    document.getElementById('entries-container').innerHTML = '';
-    window.renderPopup();
-    requestAnimationFrame(() => {
-        document.scrollingElement.scrollTop = 0;
-    });
-    publishHistory();
+    const container = document.getElementById('entries-container');
+    container.innerHTML = '';
+    return container;
 }
 
 window.replacePopupResults = function(count, initialEntries) {
@@ -1821,6 +1833,58 @@ window.replacePopupResults = function(count, initialEntries) {
     });
     publishHistory();
 };
+
+function buildKanjiEntry(data) {
+    const entry = el('div', { className: 'entry kanji-entry' });
+    const header = el('div', { className: 'entry-header' });
+    header.appendChild(el('span', { className: 'kanji', textContent: data.character }));
+    entry.appendChild(header);
+
+    (data.entries || []).forEach(item => {
+        const { details, summary } = createDictionaryShell(item.dictName);
+        details.appendChild(summary);
+
+        const dictWrapper = el('div', { 'data-dictionary': item.dictName });
+        const content = el('div', { className: 'glossary-content' });
+        if (item.onyomi) {
+            content.appendChild(el('div', {}, [
+                el('span', { className: 'kanji-reading-label', textContent: '音' }),
+                document.createTextNode(item.onyomi),
+            ]));
+        }
+        if (item.kunyomi) {
+            content.appendChild(el('div', {}, [
+                el('span', { className: 'kanji-reading-label', textContent: '訓' }),
+                document.createTextNode(item.kunyomi),
+            ]));
+        }
+        if (item.meanings?.length) {
+            if (item.onyomi || item.kunyomi) {
+                content.appendChild(el('hr', { className: 'kanji-separator' }));
+            }
+            content.appendChild(el('ul', {}, item.meanings.map(meaning =>
+                el('li', { textContent: meaning })
+            )));
+        }
+        dictWrapper.appendChild(content);
+        details.appendChild(dictWrapper);
+        entry.appendChild(details);
+    });
+    return entry;
+}
+
+function redirectKanji(data) {
+    if (!data || !Array.isArray(data.entries) || data.entries.length === 0) {
+        return;
+    }
+    const container = beginRedirect();
+    window.entryCount = 0;
+    container.appendChild(buildKanjiEntry(data));
+    publishHistory();
+    requestAnimationFrame(() => {
+        document.scrollingElement.scrollTop = 0;
+    });
+}
 
 function snapshot() {
     flushPendingHistoryRestore();
@@ -1993,6 +2057,15 @@ window.renderPopup = function() {
     container.clickAttached = true;
     container.addEventListener('click', (e) => {
         const target = e.target?.nodeType === Node.TEXT_NODE ? e.target.parentElement : e.target;
+        const kanjiTarget = target?.closest('.kanji-char');
+        if (kanjiTarget) {
+            webkit.messageHandlers.kanjiRedirect.postMessage(kanjiTarget.textContent).then(data => {
+                if (data) {
+                    redirectKanji(data);
+                }
+            });
+            return;
+        }
         if (!target?.closest('.glossary-content') && !target?.closest('.expr-tag')) {
             webkit.messageHandlers.tapOutside.postMessage(null);
             return;

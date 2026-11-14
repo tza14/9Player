@@ -27,6 +27,18 @@ class PitchEntry(
     val pitchPositions: IntArray,
 )
 
+class KanjiEntry(
+    val dictName: String,
+    val onyomi: String,
+    val kunyomi: String,
+    val definitions: Array<String>,
+)
+
+class KanjiResult(
+    val character: String,
+    val entries: Array<KanjiEntry>,
+)
+
 class TermResult(
     val expression: String,
     val reading: String,
@@ -58,9 +70,11 @@ object HoshiDicts {
         termPaths: Array<String>,
         freqPaths: Array<String>,
         pitchPaths: Array<String>,
+        kanjiPaths: Array<String>,
     )
 
     external fun lookup(session: Long, text: String, maxResults: Int, scanLength: Int): Array<LookupResult>
+    external fun queryKanji(session: Long, character: String): KanjiResult
     external fun getStyles(session: Long): Array<DictionaryStyle>
     external fun getMediaFile(session: Long, dictName: String, mediaPath: String): ByteArray?
 }

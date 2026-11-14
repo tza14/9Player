@@ -4,8 +4,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <cctype>
-#include <string_view>
 
 #include "../memory/memory.hpp"
 
@@ -16,41 +14,11 @@ T read_at(const uint8_t* base, size_t offset) {
   std::memcpy(&val, base + offset, sizeof(T));
   return val;
 }
-
-bool is_safe_zip_entry_name(std::string_view name) {
-  if (name.empty() || name.size() > Zip::kMaxZipPathBytes || name.front() == '/' || name.front() == '\\') return false;
-  if (name.size() >= 2 && std::isalpha(static_cast<unsigned char>(name[0])) && name[1] == ':') return false;
-  size_t start = 0;
-  while (start <= name.size()) {
-    const size_t end = name.find_first_of("/\\", start);
-    const auto component = name.substr(start, end == std::string_view::npos ? name.size() - start : end - start);
-    if (component == "..") return false;
-    if (end == std::string_view::npos) break;
-    start = end + 1;
-  }
-  return true;
 }
 
-bool decompress_entry_into(const uint8_t* file_data, const ZipEntry& e, char* out) {
-  const uint8_t* src = file_data + e.data_offset;
-  if (e.compression_method == 0) {
-    std::memcpy(out, src, e.uncompressed_size);
-    return true;
-  }
-  if (e.compression_method == 8) {
-    thread_local auto* d = libdeflate_alloc_decompressor();
-    return libdeflate_deflate_decompress(d, src, e.compressed_size, out, e.uncompressed_size, nullptr) ==
-           LIBDEFLATE_SUCCESS;
-  }
-  return false;
-}
-}
+Zip::~Zip() { memory::unmap(file); }
 
-Zip::~Zip() {
-  memory::unmap(file);
-}
-
-bool Zip::open(const std::string& path) {
+bool Zip::open(const std::filesystem::path& path) {
   file = memory::map_rd(path);
   if (!file) {
     return false;
@@ -68,28 +36,32 @@ int Zip::find(const std::string& name) const {
   return -1;
 }
 
-std::string Zip::read(int index, size_t max_bytes) const {
-  if (index < 0 || static_cast<size_t>(index) >= entries.size()) return "";
+std::string Zip::read(int index) const {
   const auto& e = entries[index];
-  if (e.uncompressed_size > max_bytes || e.data_offset > file.size ||
-      e.compressed_size > file.size - e.data_offset) return "";
   if (e.uncompressed_size == 0) {
     return "";
   }
 
   std::string result;
   result.resize(e.uncompressed_size);
-  if (!decompress_entry_into(file.data, e, result.data())) {
+  const auto* src = file.data + e.data_offset;
+
+  if (e.compression_method == 0) {
+    std::memcpy(result.data(), src, e.uncompressed_size);
+  } else if (e.compression_method == 8) {
+    thread_local auto* d = libdeflate_alloc_decompressor();
+    if (libdeflate_deflate_decompress(d, src, e.compressed_size, result.data(), e.uncompressed_size, nullptr) !=
+        LIBDEFLATE_SUCCESS) {
+      return "";
+    }
+  } else {
     return "";
   }
   return result;
 }
 
 std::optional<Zip::MediaResult> Zip::read_media(int index) const {
-  if (index < 0 || static_cast<size_t>(index) >= entries.size()) return std::nullopt;
   const auto& e = entries[index];
-  if (e.uncompressed_size > kMaxMediaEntryBytes || e.data_offset > file.size ||
-      e.compressed_size > file.size - e.data_offset) return std::nullopt;
   MediaResult out;
   out.path = e.name;
   out.blob.resize(e.uncompressed_size);
@@ -97,7 +69,16 @@ std::optional<Zip::MediaResult> Zip::read_media(int index) const {
     return out;
   }
 
-  if (!decompress_entry_into(file.data, e, out.blob.data())) {
+  const auto* src = file.data + e.data_offset;
+  if (e.compression_method == 0) {
+    std::memcpy(out.blob.data(), src, e.uncompressed_size);
+  } else if (e.compression_method == 8) {
+    thread_local auto* d = libdeflate_alloc_decompressor();
+    if (libdeflate_deflate_decompress(d, src, e.compressed_size, out.blob.data(), e.uncompressed_size, nullptr) !=
+        LIBDEFLATE_SUCCESS) {
+      return std::nullopt;
+    }
+  } else {
     return std::nullopt;
   }
   return out;
@@ -114,7 +95,6 @@ bool Zip::parse_central_directory() {
   while (eocd > 0 && read_at<uint32_t>(base, eocd) != 0x06054b50) {
     eocd--;
   }
-  if (read_at<uint32_t>(base, eocd) != 0x06054b50) return false;
 
   uint64_t total_entries = read_at<uint16_t>(base, eocd + 10);
   uint64_t cd_offset = read_at<uint32_t>(base, eocd + 16);
@@ -126,8 +106,6 @@ bool Zip::parse_central_directory() {
       cd_offset = read_at<uint64_t>(base, eocd64_offset + 48);
     }
   }
-
-  if (total_entries > kMaxZipEntries || cd_offset > file.size) return false;
 
   entries.reserve(total_entries);
   size_t pos = cd_offset;
@@ -149,22 +127,23 @@ bool Zip::parse_central_directory() {
     auto extra_len = read_at<uint16_t>(base, pos + 30);
     auto comment_len = read_at<uint16_t>(base, pos + 32);
 
-    const size_t record_size = 46ull + name_len + extra_len + comment_len;
-    if (record_size > file.size - pos) return false;
-
     auto lfh_offset = read_at<uint32_t>(base, pos + 42);
     e.name.assign(reinterpret_cast<const char*>(base + pos + 46), name_len);
-    if (!is_safe_zip_entry_name(e.name)) return false;
 
-    if (lfh_offset > file.size || file.size - lfh_offset < 30 ||
-        read_at<uint32_t>(base, lfh_offset) != 0x04034b50) return false;
+    if (lfh_offset > file.size || file.size - lfh_offset < 30) {
+      return false;
+    }
     auto lfh_name_len = read_at<uint16_t>(base, lfh_offset + 26);
     auto lfh_extra_len = read_at<uint16_t>(base, lfh_offset + 28);
     e.data_offset = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
-    if (e.data_offset > file.size || e.compressed_size > file.size - e.data_offset) return false;
+
+    const uint32_t data_size = e.compression_method == 0 ? e.uncompressed_size : e.compressed_size;
+    if (e.data_offset > file.size || file.size - e.data_offset < data_size) {
+      return false;
+    }
 
     entries.push_back(std::move(e));
-    pos += record_size;
+    pos += 46 + name_len + extra_len + comment_len;
   }
 
   return true;

@@ -1,5 +1,6 @@
 package moe.tekuza.m9player.hoshi.features.dictionary
 
+import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -12,7 +13,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
+import java.io.File
 import de.manhhao.hoshi.LookupResult
+import moe.tekuza.m9player.KanjiStrokeOrderFont
 import moe.tekuza.m9player.hoshi.dictionary.HoshiDictionaryQuerySession
 import moe.tekuza.m9player.hoshi.dictionary.LookupEngine
 import moe.tekuza.m9player.hoshi.features.reader.ReaderSelectionData
@@ -27,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 private const val HOSHI_LOOKUP_POPUP_LOG_TAG = "HoshiLookupPopup"
 
-internal class PopupWebViewCallbacks(
+internal data class PopupWebViewCallbacks(
     val onTapOutside: () -> Unit = {},
     val onSwipeDismiss: () -> Unit = {},
     val onOpenLink: (String) -> Unit = {},
@@ -43,6 +46,11 @@ internal class PopupWebViewCallbacks(
     val onTextSelected: (ReaderSelectionData) -> Int? = { null },
     val onLookupRedirect: (String) -> List<LookupResult> = { query -> LookupEngine.lookup(query) },
     val onLookupRedirected: (ReaderSelectionData, List<LookupResult>) -> Unit = { _, _ -> },
+    val onKanjiRedirect: (String) -> String? = { character ->
+        LookupEngine.queryKanji(character)
+            ?.takeIf { it.entries.isNotEmpty() }
+            ?.let(LookupPopupHtml::kanjiJsonString)
+    },
     val isLookupPopupActive: () -> Boolean = { true },
     val onHistoryChanged: (Int, Int) -> Unit = { _, _ -> },
     val onContentReady: () -> Unit = {},
@@ -50,30 +58,13 @@ internal class PopupWebViewCallbacks(
 
 internal fun PopupWebViewCallbacks.withAdditionalImageTap(
     handler: (String) -> Unit,
-): PopupWebViewCallbacks = PopupWebViewCallbacks(
-    onTapOutside = onTapOutside,
-    onSwipeDismiss = onSwipeDismiss,
-    onOpenLink = onOpenLink,
+): PopupWebViewCallbacks = copy(
     onImageTap = { src ->
         onImageTap(src)
         if (isHoshiPreviewImageCandidate(src)) {
             handler(src)
         }
     },
-    onMineEntry = onMineEntry,
-    onMineEntryAsync = onMineEntryAsync,
-    onDuplicateCheck = onDuplicateCheck,
-    onDuplicateCheckAsync = onDuplicateCheckAsync,
-    onViewDuplicate = onViewDuplicate,
-    onRangeSelection = onRangeSelection,
-    onPlayWordAudio = onPlayWordAudio,
-    onCloseAll = onCloseAll,
-    onTextSelected = onTextSelected,
-    onLookupRedirect = onLookupRedirect,
-    onLookupRedirected = onLookupRedirected,
-    isLookupPopupActive = isLookupPopupActive,
-    onHistoryChanged = onHistoryChanged,
-    onContentReady = onContentReady,
 )
 
 internal class PopupWebViewCallbackHolder(
@@ -147,10 +138,30 @@ internal class PopupContentReadyGate {
     }
 }
 
+internal class KanjiFontRequestHandler(
+    private val context: Context,
+) {
+    fun handleFontRequest(uri: Uri): WebResourceResponse? {
+        if (uri.scheme != "https" || uri.host != "hoshi.local" ||
+            uri.path != "/font/kanji-stroke.ttf"
+        ) {
+            return null
+        }
+        val font = KanjiStrokeOrderFont.file(context)
+        if (!font.isFile) return null
+        return WebResourceResponse(
+            "font/ttf",
+            null,
+            ByteArrayInputStream(font.readBytes()),
+        )
+    }
+}
+
 internal class PopupMessageWebViewClient(
     private val callbackHolder: PopupWebViewCallbackHolder,
     private val assets: LookupPopupAssets? = null,
     private val imageRequestHandler: DictionaryImageRequestHandler = DictionaryImageRequestHandler(),
+    private val fontRequestHandler: KanjiFontRequestHandler? = null,
     /** renderer 进程被杀/崩溃后的收尾：宿主负责把这张 WebView 从 UI 上摘掉并按需重建。 */
     private val onRendererGone: (() -> Unit)? = null,
 ) : WebViewClient() {
@@ -164,12 +175,14 @@ internal class PopupMessageWebViewClient(
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
         handleAssetRequest(request.url)
             ?: imageRequestHandler.handleImageRequest(request.url)
+            ?: fontRequestHandler?.handleFontRequest(request.url)
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun shouldInterceptRequest(view: WebView, url: String): WebResourceResponse? =
         Uri.parse(url).let { uri ->
             handleAssetRequest(uri)
                 ?: imageRequestHandler.handleImageRequest(uri)
+                ?: fontRequestHandler?.handleFontRequest(uri)
         }
 
     private fun handleAssetRequest(uri: Uri): WebResourceResponse? {
@@ -354,6 +367,18 @@ internal class PopupWebViewBridge(
             }
         }
         return 0
+    }
+
+    @JavascriptInterface
+    fun kanjiRedirect(character: String): String? {
+        if (callbackHolder.isClosed()) return null
+        val kanji = character.trim()
+        if (kanji.codePointCount(0, kanji.length) != 1) return null
+        return runCatching {
+            callbackHolder.callbacks.onKanjiRedirect(kanji)
+        }.onFailure {
+            Log.w(HOSHI_LOOKUP_POPUP_LOG_TAG, "kanjiRedirect failed", it)
+        }.getOrNull()
     }
 
     @JavascriptInterface

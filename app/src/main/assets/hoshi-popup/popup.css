@@ -8,6 +8,13 @@
  *  SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+@font-face {
+    font-family: 'KanjiStrokeOrders';
+    src: url('https://hoshi.local/font/kanji-stroke.ttf') format('truetype');
+    font-weight: normal;
+    font-style: normal;
+}
+
 /* A big portion of the CSS was directly copied from Yomitan */
 /* https://github.com/yomidevs/yomitan/blob/d810b2f0842536d24ab82b6cd75d00841710e57b/ext/css/structured-content.css */
 
@@ -584,4 +591,29 @@ a {
     .overlay {
         background: #222;
     }
+}
+
+.kanji-char {
+    cursor: pointer;
+}
+
+.kanji {
+    font-family: 'KanjiStrokeOrders', 'YuKyo-Medium', "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
+    /* Matches Hoshi Reader Android's 120px headline instead of scaling with the much smaller body text. */
+    font-size: 120px;
+    line-height: 1;
+}
+
+.kanji-separator {
+    border: none;
+    border-top: 1px solid var(--text-color, currentColor);
+    opacity: 0.25;
+    margin: 6px 0;
+}
+
+.kanji-reading-label {
+    display: inline-block;
+    min-width: 1.6em;
+    margin-right: 6px;
+    opacity: 0.6;
 }

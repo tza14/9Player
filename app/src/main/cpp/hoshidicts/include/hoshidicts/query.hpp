@@ -4,6 +4,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <unordered_map>
 
 #if defined(__clang__) && defined(__APPLE__)
 #define SWIFT_IMPORT_UNSAFE __attribute__((swift_attr("import_unsafe")))
@@ -26,6 +27,8 @@ struct MediaFileView {
   size_t size;
 };
 
+struct ZSTD_DDict_s;
+
 struct GlossaryEntry {
   std::string dict_name;
   std::string glossary;
@@ -33,6 +36,7 @@ struct GlossaryEntry {
   std::string term_tags;
   const uint8_t* compressed_data = nullptr;
   uint32_t compressed_size = 0;
+  const ZSTD_DDict_s* zstd_dict = nullptr;
 };
 
 struct FrequencyEntry {
@@ -40,9 +44,17 @@ struct FrequencyEntry {
   std::vector<Frequency> frequencies;
 };
 
+struct Pitch {
+  int position = 0;
+  std::string pattern;
+  std::vector<int> nasal;
+  std::vector<int> devoice;
+};
+
 struct PitchEntry {
   std::string dict_name;
-  std::vector<int> pitch_positions;
+  std::vector<Pitch> pitches;
+  std::vector<std::string> transcriptions;
 };
 
 struct TermResult {
@@ -53,6 +65,20 @@ struct TermResult {
   std::vector<GlossaryEntry> glossaries;
   std::vector<FrequencyEntry> frequencies;
   std::vector<PitchEntry> pitches;
+};
+
+struct KanjiEntry {
+  std::string dict_name;
+  std::string onyomi;
+  std::string kunyomi;
+  std::string tags;
+  std::vector<std::string> definitions;
+  std::unordered_map<std::string, std::string> stats;
+};
+
+struct KanjiResult {
+  std::string character;
+  std::vector<KanjiEntry> entries;
 };
 
 class DictionaryQuery {
@@ -69,9 +95,14 @@ class DictionaryQuery {
   void add_term_dict(const std::string& path);
   void add_freq_dict(const std::string& path);
   void add_pitch_dict(const std::string& path);
+  void add_kanji_dict(const std::string& path);
+
+  size_t remove_dict(const std::string& path);
+  bool set_dict_order(const std::vector<std::string>& paths);
 
   void query_freq(std::vector<TermResult>& terms) const;
   void query_pitch(std::vector<TermResult>& terms) const;
+  KanjiResult query_kanji(const std::string& kanji) const;
 
   std::vector<TermResult> query(const std::string& expression) const;
 
@@ -97,16 +128,19 @@ class DictionaryQuery {
     Dictionary(Dictionary&&) noexcept;
     Dictionary& operator=(Dictionary&&) noexcept;
 
+    std::string path;
     std::string name;
     std::string styles;
     std::unique_ptr<DictionaryData> data;
   };
-  enum DictionaryType : uint8_t { TERM, FREQ, PITCH };
+  enum DictionaryType : uint8_t { TERM, FREQ, PITCH, KANJI };
 
   void add_dict(const std::string& path, DictionaryType);
+  void add_dict_(const std::string& path, DictionaryType);
 
-  static std::string decompress_glossary(const void* data, size_t size);
+  static std::string decompress_glossary(const void* data, size_t size, const ZSTD_DDict_s* dict);
   std::vector<Dictionary> term_dicts_;
   std::vector<Dictionary> freq_dicts_;
   std::vector<Dictionary> pitch_dicts_;
+  std::vector<Dictionary> kanji_dicts_;
 };

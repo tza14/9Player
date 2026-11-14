@@ -185,6 +185,7 @@ companion object {
     private val floatingLookupHostSignatures = mutableMapOf<Int, Int>()
     private val floatingLookupRepositionJobs = mutableMapOf<Int, Job>()
     private val floatingLookupHostSizeListeners = mutableMapOf<Int, View.OnLayoutChangeListener>()
+    private val floatingHoshiHistoryViews = mutableMapOf<Int, Pair<TextView, TextView>>()
     private val floatingHoshiLookupWebViews = mutableMapOf<Int, WebView>()
     private val floatingHoshiLookupHtmlByLayer = mutableMapOf<Int, String>()
     private val floatingHoshiLookupAssets: LookupPopupAssets by lazy { LookupPopupAssets.load(this) }
@@ -2680,6 +2681,7 @@ companion object {
         floatingLookupHostViews.clear()
         floatingLookupHostSignatures.clear()
         floatingLookupHostSizeListeners.clear()
+        floatingHoshiHistoryViews.clear()
     }
 
     private fun hideFloatingLookupHostsKeepingWarmRoot() {
@@ -2721,6 +2723,7 @@ companion object {
         }
         floatingHoshiLookupWebViews.clear()
         floatingHoshiLookupHtmlByLayer.clear()
+        floatingHoshiHistoryViews.clear()
     }
 
     private fun removeFloatingLookupHost(layerIndex: Int) {
@@ -2737,6 +2740,7 @@ companion object {
             runCatching { wm.removeView(host) }
         }
         floatingLookupHostSignatures.remove(targetKey)
+        floatingHoshiHistoryViews.remove(targetKey)
     }
 
     private fun attachFloatingLookupHostSizeObserver(layerIndex: Int, host: View) {
@@ -3323,7 +3327,7 @@ companion object {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(createTextButton("←") {
+            addView(createTextButton("×") {
                 closeFloatingLookupLayer(layerIndex)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -3332,10 +3336,32 @@ companion object {
                 ).apply { marginEnd = (8 * density).toInt() }
                 alpha = 1f
             })
+            val back = createTextButton("←") { navigateFloatingHistory(layerIndex, back = true) }
+            val forward = createTextButton("→") { navigateFloatingHistory(layerIndex, back = false) }
+            listOf(back, forward).forEach { button ->
+                button.layoutParams = LinearLayout.LayoutParams(
+                    (36 * density).toInt(),
+                    (32 * density).toInt()
+                ).apply { marginEnd = (4 * density).toInt() }
+                button.visibility = View.GONE
+                addView(button)
+            }
+            floatingHoshiHistoryViews[layerIndex] = back to forward
             addView(View(this@AudiobookFloatingOverlayService).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
             })
         }
+    }
+
+    private fun navigateFloatingHistory(layerIndex: Int, back: Boolean) {
+        val script = if (back) "window.navigateBack()" else "window.navigateForward()"
+        floatingHoshiLookupWebViews[layerIndex]?.evaluateJavascript(script, null)
+    }
+
+    private fun updateFloatingHistory(layerIndex: Int, backCount: Int, forwardCount: Int) {
+        val (back, forward) = floatingHoshiHistoryViews[layerIndex] ?: return
+        back.visibility = if (backCount > 0) View.VISIBLE else View.GONE
+        forward.visibility = if (forwardCount > 0) View.VISIBLE else View.GONE
     }
 
     private fun closeFloatingLookupLayer(layerIndex: Int) {
@@ -3492,6 +3518,9 @@ companion object {
                 }
             },
             onCloseAll = { hideFloatingLookup() },
+            onHistoryChanged = { backCount, forwardCount ->
+                updateFloatingHistory(layerIndex, backCount, forwardCount)
+            },
             onTextSelected = { selection -> pushFloatingHoshiRecursiveLookup(layerIndex, selection) },
             onLookupRedirect = { query ->
                 val dictionarySettings = loadDictionarySettings(this@AudiobookFloatingOverlayService)
@@ -3543,6 +3572,7 @@ companion object {
             webViewClient = PopupMessageWebViewClient(
                 callbackHolder = callbackHolder,
                 assets = floatingHoshiLookupAssets,
+                fontRequestHandler = moe.tekuza.m9player.hoshi.features.dictionary.KanjiFontRequestHandler(applicationContext),
                 // renderer 进程死掉时这个 WebView 已经不可用：从缓存里摘掉并收起卡片，下次查词重建一个
                 onRendererGone = {
                     floatingHoshiLookupWebViews.remove(layerIndex)

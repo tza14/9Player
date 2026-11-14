@@ -470,7 +470,12 @@ private fun LookupPopupWebView(
                     ),
                     "HoshiPopup",
                 )
-                webViewClient = PopupMessageWebViewClient(callbackHolder, assets, onRendererGone = onRendererGone)
+                webViewClient = PopupMessageWebViewClient(
+                    callbackHolder = callbackHolder,
+                    assets = assets,
+                    fontRequestHandler = KanjiFontRequestHandler(context.applicationContext),
+                    onRendererGone = onRendererGone,
+                )
             }
         },
         update = { webView ->
