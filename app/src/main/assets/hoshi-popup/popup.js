@@ -685,8 +685,8 @@ function constructPitchPositionHtml(pitches) {
 
     let result = '<ol>';
     pitches.forEach(pitchGroup => {
-        pitchGroup.pitchPositions.forEach(pos => {
-            result += `<li><span style="display:inline;"><span>[</span><span>${pos}</span><span>]</span></span></li>`;
+        (pitchGroup.pitches || []).forEach(pitch => {
+            result += `<li><span style="display:inline;"><span>[</span><span>${pitch.position}</span><span>]</span></span></li>`;
         });
     });
     result += '</ol>';
@@ -701,8 +701,8 @@ function constructPitchCategories(pitches, reading, rules) {
     const verbOrAdj = isVerbOrAdjective(rules);
     const categories = [];
     pitches.forEach(pitchGroup => {
-        pitchGroup.pitchPositions.forEach(pos => {
-            const category = getPitchCategory(reading, pos, verbOrAdj);
+        (pitchGroup.pitches || []).forEach(pitch => {
+            const category = getPitchCategory(reading, pitch.position, verbOrAdj);
             if (category && !categories.includes(category)) {
                 categories.push(category);
             }
@@ -1356,10 +1356,10 @@ function createPitchGroup(pitchData, reading) {
     container.appendChild(el('span', { className: 'pitch-dict-label', textContent: pitchData.dictionary }));
 
     const list = el('ul', { className: 'pitch-entries' });
-    pitchData.pitchPositions.forEach((pitch) => {
+    (pitchData.pitches || []).forEach((pitch) => {
         const li = el('li');
-        li.appendChild(createPitchHtml(reading, pitch));
-        li.appendChild(document.createTextNode(` [${pitch}]`));
+        li.appendChild(createPitchHtml(reading, pitch.position));
+        li.appendChild(document.createTextNode(` [${pitch.position}]`));
         list.appendChild(li);
     });
     container.appendChild(list);
@@ -1416,11 +1416,16 @@ function createTags(entry) {
         const pitchContainer = el('div', { className: 'pitch-list' });
         if (window.deduplicatePitchAccents) {
             const seen = new Set();
-            pitches.forEach(pitch => {
-                const unique = pitch.pitchPositions.filter(pos => !seen.has(pos));
+            pitches.forEach(pitchGroup => {
+                // 按 (position, pattern) 去重：只按 position 会把字符串型音调（position 恒 0）合并成一条。
+                const unique = (pitchGroup.pitches || []).filter(pitch => {
+                    const key = `${pitch.position}\u0001${pitch.pattern || ''}`;
+                    if (seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                });
                 if (unique.length > 0) {
-                    unique.forEach(pos => seen.add(pos));
-                    pitchContainer.appendChild(createPitchGroup({ dictionary: pitch.dictionary, pitchPositions: unique }, reading));
+                    pitchContainer.appendChild(createPitchGroup({ dictionary: pitchGroup.dictionary, pitches: unique }, reading));
                 }
             });
         } else {

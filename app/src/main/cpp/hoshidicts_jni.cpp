@@ -368,23 +368,53 @@ jobjectArray new_frequency_entry_array(JNIEnv* env, const std::vector<FrequencyE
   return array;
 }
 
+jintArray new_int_array(JNIEnv* env, const std::vector<int>& values) {
+  jintArray array = env->NewIntArray(static_cast<jsize>(values.size()));
+  if (!values.empty()) {
+    env->SetIntArrayRegion(array, 0, static_cast<jsize>(values.size()),
+                           reinterpret_cast<const jint*>(values.data()));
+  }
+  return array;
+}
+
+jobject new_pitch(JNIEnv* env, const Pitch& pitch) {
+  jclass cls = env->FindClass("de/manhhao/hoshi/Pitch");
+  jmethodID ctor = env->GetMethodID(cls, "<init>", "(ILjava/lang/String;[I[I)V");
+  jstring pattern = new_string(env, pitch.pattern);
+  jintArray nasal = new_int_array(env, pitch.nasal);
+  jintArray devoice = new_int_array(env, pitch.devoice);
+  jobject out = env->NewObject(cls, ctor, static_cast<jint>(pitch.position), pattern, nasal, devoice);
+  env->DeleteLocalRef(pattern);
+  env->DeleteLocalRef(nasal);
+  env->DeleteLocalRef(devoice);
+  return out;
+}
+
 jobject new_pitch_entry(JNIEnv* env, const PitchEntry& entry) {
   jclass cls = env->FindClass("de/manhhao/hoshi/PitchEntry");
-  jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;[I)V");
+  jmethodID ctor = env->GetMethodID(
+      cls, "<init>", "(Ljava/lang/String;[Lde/manhhao/hoshi/Pitch;[Ljava/lang/String;)V");
   jstring dict_name = new_string(env, entry.dict_name);
-  std::vector<jint> positions;
-  positions.reserve(entry.pitches.size());
-  for (const auto& pitch : entry.pitches) {
-    positions.push_back(static_cast<jint>(pitch.position));
+  jclass pitch_class = env->FindClass("de/manhhao/hoshi/Pitch");
+  jobjectArray pitches =
+      env->NewObjectArray(static_cast<jsize>(entry.pitches.size()), pitch_class, nullptr);
+  for (size_t i = 0; i < entry.pitches.size(); ++i) {
+    jobject item = new_pitch(env, entry.pitches[i]);
+    env->SetObjectArrayElement(pitches, static_cast<jsize>(i), item);
+    env->DeleteLocalRef(item);
   }
-  jintArray positions_array = env->NewIntArray(static_cast<jsize>(positions.size()));
-  if (!positions.empty()) {
-    env->SetIntArrayRegion(positions_array, 0, static_cast<jsize>(positions.size()),
-                           positions.data());
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray transcriptions =
+      env->NewObjectArray(static_cast<jsize>(entry.transcriptions.size()), string_class, nullptr);
+  for (size_t i = 0; i < entry.transcriptions.size(); ++i) {
+    jstring item = new_string(env, entry.transcriptions[i]);
+    env->SetObjectArrayElement(transcriptions, static_cast<jsize>(i), item);
+    env->DeleteLocalRef(item);
   }
-  jobject out = env->NewObject(cls, ctor, dict_name, positions_array);
+  jobject out = env->NewObject(cls, ctor, dict_name, pitches, transcriptions);
   env->DeleteLocalRef(dict_name);
-  env->DeleteLocalRef(positions_array);
+  env->DeleteLocalRef(pitches);
+  env->DeleteLocalRef(transcriptions);
   return out;
 }
 

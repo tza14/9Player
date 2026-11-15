@@ -421,11 +421,24 @@ internal object LookupPopupHtml {
             }
         })
         put("pitches", JSONArray().apply {
-            term.pitches.forEach { pitch ->
+            term.pitches.forEach { pitchEntry ->
                 put(JSONObject().apply {
-                    put("dictionary", pitch.dictName)
-                    put("pitchPositions", JSONArray().apply {
-                        pitch.pitchPositions.distinct().forEach { put(it) }
+                    put("dictionary", pitchEntry.dictName)
+                    put("pitches", JSONArray().apply {
+                        // 同一词典内的完全重复项只保留一条（与旧的 pitchPositions.distinct() 对齐）。
+                        val seen = HashSet<String>()
+                        pitchEntry.pitches.forEach { pitch ->
+                            if (!seen.add("${pitch.position}\u0001${pitch.pattern}")) return@forEach
+                            put(JSONObject().apply {
+                                put("position", pitch.position)
+                                put("pattern", pitch.pattern)
+                                put("nasal", JSONArray().apply { pitch.nasal.forEach { put(it) } })
+                                put("devoice", JSONArray().apply { pitch.devoice.forEach { put(it) } })
+                            })
+                        }
+                    })
+                    put("transcriptions", JSONArray().apply {
+                        pitchEntry.transcriptions.forEach { put(it) }
                     })
                 })
             }
