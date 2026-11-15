@@ -28,7 +28,6 @@ add_subdirectory(${HOSHIDICTS_ROOT}/external/utf8proc ${CMAKE_BINARY_DIR}/hoshi_
 add_library(hoshidicts_core STATIC
     ${HOSHIDICTS_ROOT}/src/hash/hash.cpp
     ${HOSHIDICTS_ROOT}/src/hash/bloom.cpp
-    ${HOSHIDICTS_ROOT}/src/hash/legacy_hash.cpp
     ${HOSHIDICTS_ROOT}/src/importer.cpp
     ${HOSHIDICTS_ROOT}/src/memory/memory.cpp
     ${HOSHIDICTS_ROOT}/src/zip/zip.cpp

@@ -50,6 +50,31 @@ struct ProcessedFile {
 
 void setup_stream_exceptions(std::ofstream& stream) { stream.exceptions(std::ios::failbit | std::ios::badbit); }
 
+// The dictionary title comes from an untrusted ZIP and is used as a directory name, so it must not
+// contain path separators, reserved characters or traversal segments. Keeps the name human readable
+// (unlike hashing) and never returns an empty/dot name.
+std::string safe_dictionary_dir_name(std::string_view title) {
+  std::string out;
+  out.reserve(title.size());
+  for (unsigned char ch : title) {
+    if (ch < 0x20 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' ||
+        ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+      if (out.empty() || out.back() != '_') out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  while (!out.empty() && (out.front() == '.' || out.front() == ' ' || out.front() == '_')) out.erase(out.begin());
+  while (!out.empty() && (out.back() == '.' || out.back() == ' ' || out.back() == '_')) out.pop_back();
+  if (out.size() > 120) {
+    out.resize(120);
+    // Do not cut a UTF-8 sequence in half.
+    while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) out.pop_back();
+  }
+  if (out.empty() || out == "." || out == "..") return "Dictionary";
+  return out;
+}
+
 Files get_files(const Zip& zip) {
   Files files;
   for (int i = 0; i < static_cast<int>(zip.entries.size()); i++) {
@@ -693,7 +718,7 @@ ImportResult dictionary_importer::import(const std::string& zip_path, const std:
 
     result.title = index.title;
 
-    dict_path = native_output_dir / path_utils::from_utf8(result.title);
+    dict_path = native_output_dir / path_utils::from_utf8(safe_dictionary_dir_name(result.title));
     result.dict_path = path_utils::to_utf8(dict_path);
     std::filesystem::create_directories(dict_path);
 

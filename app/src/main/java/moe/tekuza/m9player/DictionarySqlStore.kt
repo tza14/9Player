@@ -19,11 +19,8 @@ import java.util.UUID
 
 private const val DICTIONARY_ENTRY_STORE_DIR = "dictionary_entry_store"
 private const val DICTIONARY_HOSHI_ROOT_DIR = "hoshidicts"
-private const val DICTIONARY_HOSHI_INFO_FILE = "info.json"
 private const val DICTIONARY_HOSHI_INDEX_FILE = "index.json"
 private const val DICTIONARY_HOSHI_BLOBS_FILE = "blobs.bin"
-private const val DICTIONARY_HOSHI_OFFSETS_FILE = "offsets.bin"
-private const val DICTIONARY_HOSHI_HASH_FILE = "hash.mph"
 private const val DICTIONARY_HOSHI_HASH_TABLE_FILE = "hash.table"
 private const val DICTIONARY_HOSHI_STYLES_FILE = "styles.css"
 private const val HOSHI_LOOKUP_PERF_LOG_TAG = "HoshiLookupPerf"
@@ -60,13 +57,10 @@ private fun dictionaryHoshiRootDir(context: Context, cacheKey: String): File {
 
 private fun isValidHoshiDictionaryDir(dir: File): Boolean {
     if (!dir.isDirectory) return false
-    if (!File(dir, DICTIONARY_HOSHI_BLOBS_FILE).isFile) return false
-    val legacy = File(dir, DICTIONARY_HOSHI_INFO_FILE).isFile &&
-        File(dir, DICTIONARY_HOSHI_OFFSETS_FILE).isFile &&
-        File(dir, DICTIONARY_HOSHI_HASH_FILE).isFile
-    val current = File(dir, DICTIONARY_HOSHI_INDEX_FILE).isFile &&
+    // v1.6.15 及更早的 legacy 布局（info.json + offsets.bin + hash.mph）已不再支持。
+    return File(dir, DICTIONARY_HOSHI_BLOBS_FILE).isFile &&
+        File(dir, DICTIONARY_HOSHI_INDEX_FILE).isFile &&
         File(dir, DICTIONARY_HOSHI_HASH_TABLE_FILE).isFile
-    return legacy || current
 }
 
 private fun inferHoshiDictionaryTypeFromPath(dir: File): HoshiDictionaryType? {
@@ -147,17 +141,29 @@ internal fun replaceDictionaryDirectory(staged: File, target: File) {
     }
 }
 
+/** 磁盘上真实存在的类型目录（混合包会有多个），按 [HoshiDictionaryType] 声明顺序返回。 */
+internal fun storedHoshiDictionaryTypes(context: Context, cacheKey: String): List<String> {
+    if (cacheKey.isBlank()) return emptyList()
+    return runCatching {
+        val root = File(dictionaryStorageDir(context, cacheKey), DICTIONARY_HOSHI_ROOT_DIR)
+        HoshiDictionaryType.entries.mapNotNull { type ->
+            val typeRoot = File(root, type.directoryName)
+            typeRoot
+                .takeIf { it.listFiles()?.any(::isValidHoshiDictionaryDir) == true }
+                ?.let { type.name }
+        }
+    }.getOrDefault(emptyList())
+}
+
 internal fun hasHoshiKanjiDictionary(
     context: Context,
     dictionaries: List<PersistedDictionaryRef>,
 ): Boolean {
+    val kanjiName = HoshiDictionaryType.Kanji.name
     return dictionaries.any { ref ->
-        val cacheKey = ref.cacheKey?.takeIf { it.isNotBlank() } ?: return@any false
-        val kanjiRoot = File(
-            File(dictionaryStorageDir(context, cacheKey), DICTIONARY_HOSHI_ROOT_DIR),
-            HoshiDictionaryType.Kanji.directoryName,
-        )
-        kanjiRoot.listFiles()?.any(::isValidHoshiDictionaryDir) == true
+        // 新记录直接读模型；旧记录（types 为空）退回扫盘，读出来后会随恢复流程写回。
+        ref.types.ifEmpty { storedHoshiDictionaryTypes(context, ref.cacheKey.orEmpty()) }
+            .any { it == kanjiName }
     }
 }
 
@@ -287,7 +293,8 @@ internal fun loadDictionaryFromStorage(
     context: Context,
     cacheKey: String,
     dictionaryType: String = HoshiDictionaryType.Term.name,
-    fallbackDisplayName: String = "Dictionary"
+    fallbackDisplayName: String = "Dictionary",
+    types: List<String> = emptyList()
 ): LoadedDictionary? {
     if (cacheKey.isBlank()) return null
     return runCatching {
@@ -297,12 +304,10 @@ internal fun loadDictionaryFromStorage(
         val dictionaryDir = requestedDir
             ?: locateHoshiDictionaryDir(context, cacheKey, null)
             ?: return null
-        val infoFile = listOf(
-            File(dictionaryDir, DICTIONARY_HOSHI_INDEX_FILE),
-            File(dictionaryDir, DICTIONARY_HOSHI_INFO_FILE),
-        ).firstOrNull(File::isFile)
         val infoJson = runCatching {
-            infoFile?.let { JSONObject(it.readText(Charsets.UTF_8)) }
+            File(dictionaryDir, DICTIONARY_HOSHI_INDEX_FILE)
+                .takeIf(File::isFile)
+                ?.let { JSONObject(it.readText(Charsets.UTF_8)) }
         }.getOrNull()
         val resolvedName = infoJson?.optString("title")
             ?.trim()
@@ -325,6 +330,8 @@ internal fun loadDictionaryFromStorage(
             name = resolvedName,
             format = "Yomichan/Migaku ZIP (hoshidicts)",
             dictionaryType = resolvedDictionaryType.name,
+            types = types.ifEmpty { storedHoshiDictionaryTypes(context, cacheKey) }
+                .ifEmpty { listOf(resolvedDictionaryType.name) },
             entries = emptyList(),
             stylesCss = stylesCss,
             entryCount = resolvedCount
@@ -339,16 +346,19 @@ internal fun loadPersistedDictionaryFromStorage(
 ): Pair<PersistedDictionaryRef, LoadedDictionary>? {
     val displayName = ref.name.ifBlank { fallbackDisplayName }
     val cacheKey = ref.cacheKey ?: buildDictionaryCacheKey(ref.uri, displayName)
+    val resolvedTypes = ref.types.ifEmpty { storedHoshiDictionaryTypes(context, cacheKey) }
     val loaded = loadDictionaryFromStorage(
         context = context,
         cacheKey = cacheKey,
         dictionaryType = ref.dictionaryType,
-        fallbackDisplayName = displayName
+        fallbackDisplayName = displayName,
+        types = resolvedTypes,
     ) ?: return null
     return ref.copy(
         name = loaded.name.ifBlank { displayName },
         cacheKey = cacheKey,
-        dictionaryType = loaded.dictionaryType
+        dictionaryType = loaded.dictionaryType,
+        types = loaded.types,
     ) to loaded
 }
 
@@ -514,6 +524,7 @@ private fun importDictionaryZipWithHoshi(
             name = dictionaryName,
             format = "Yomichan/Migaku ZIP (hoshidicts)",
             dictionaryType = dictionaryType.name,
+            types = dictionaryTypes.map { it.name },
             entries = emptyList(),
             stylesCss = stylesCss,
             entryCount = entryCount

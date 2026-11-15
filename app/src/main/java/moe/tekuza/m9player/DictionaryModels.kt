@@ -7,6 +7,8 @@ internal data class LoadedDictionary(
     val name: String,
     val format: String,
     val dictionaryType: String = "Term",
+    /** 这本词典实际写入了哪些类型目录（混合包会有多个）；[dictionaryType] 只是其中第一个。 */
+    val types: List<String> = emptyList(),
     val entries: List<DictionaryEntry>,
     val stylesCss: String? = null,
     val entryCount: Int = entries.size

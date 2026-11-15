@@ -148,7 +148,7 @@ internal class KanjiFontRequestHandler(
             return null
         }
         val font = KanjiStrokeOrderFont.file(context)
-        if (!font.isFile) return null
+        if (!KanjiStrokeOrderFont.isInstalled(context)) return null
         return WebResourceResponse(
             "font/ttf",
             null,

@@ -53,7 +53,8 @@ internal class DictionaryManagementController(
                 if (cached != null) {
                     ref.copy(
                         name = cached.name.ifBlank { ref.name },
-                        dictionaryType = cached.dictionaryType
+                        dictionaryType = cached.dictionaryType,
+                        types = cached.types.ifEmpty { ref.types }
                     ) to cached
                 } else {
                     withContext(Dispatchers.IO) {
@@ -283,6 +284,7 @@ internal class DictionaryManagementController(
                     name = parsedDictionary.name.ifBlank { displayName },
                     cacheKey = cacheKey,
                     dictionaryType = parsedDictionary.dictionaryType,
+                    types = parsedDictionary.types,
                     enabled = true
                 )).distinctBy { it.uri }
                 anyImportSucceeded = true

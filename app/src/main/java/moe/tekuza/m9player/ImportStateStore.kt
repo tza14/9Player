@@ -10,6 +10,8 @@ internal data class PersistedDictionaryRef(
     val name: String,
     val cacheKey: String? = null,
     val dictionaryType: String = "Term",
+    /** 实际写入的类型（混合包多个）；空 = 旧记录，读取时按磁盘推导。 */
+    val types: List<String> = emptyList(),
     val enabled: Boolean = true
 )
 
@@ -109,12 +111,18 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
         val name = item.optString("name").trim()
         val cacheKey = item.optString("cacheKey").trim().ifBlank { null }
         val dictionaryType = item.optString("dictionaryType").trim().ifBlank { "Term" }
+        val types = item.optJSONArray("types")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).trim().takeIf { it.isNotBlank() }
+            }.distinct()
+        }.orEmpty()
         val enabled = item.optBoolean("enabled", true)
         dictionaries += PersistedDictionaryRef(
             uri = uri,
             name = name,
             cacheKey = cacheKey,
             dictionaryType = dictionaryType,
+            types = types,
             enabled = enabled
         )
     }
@@ -259,6 +267,7 @@ internal fun savePersistedImports(context: Context, state: PersistedImports) {
                         put("name", ref.name)
                         put("cacheKey", ref.cacheKey ?: "")
                         put("dictionaryType", ref.dictionaryType)
+                        put("types", JSONArray().apply { ref.types.forEach { put(it) } })
                         put("enabled", ref.enabled)
                     })
                 }
