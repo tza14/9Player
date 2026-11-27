@@ -38,7 +38,12 @@ internal data class PersistedReaderBook(
     val bookCoverViewportX: Double? = null,
     val bookCoverViewportY: Double? = null,
     /** 导入时间（毫秒）。旧数据没有这个字段，读出来是 0 —— 排序时按书名处理，无需迁移。 */
-    val addedAtMs: Long = 0L
+    val addedAtMs: Long = 0L,
+    /**
+     * 是否同时出现在主页。旧数据默认 true。
+     * 书始终留在书架库（含未分类），所以不勾选只影响主页可见性。
+     */
+    val inHome: Boolean = true
 )
 
 internal data class PersistedImports(
@@ -56,7 +61,14 @@ internal data class PersistedImports(
     val homeLibraryView: String = "BOOKSHELF",
     val homeCoverAspect: String = "SQUARE",
     val homeLibrarySort: String = "RECENT",
-    val dictionaries: List<PersistedDictionaryRef>
+    /** 书架库自己的显示设置，和主页分开存。 */
+    val shelfLibraryView: String = "BOOKSHELF",
+    val shelfLibraryCoverAspect: String = "BOOK",
+    val shelfLibrarySort: String = "RECENT",
+    val dictionaries: List<PersistedDictionaryRef>,
+    val shelves: List<BookShelf> = emptyList(),
+    /** 书架库独立的手动顺序；不影响主页的 readerBooks 顺序。 */
+    val shelfLibraryOrder: List<String> = emptyList()
 )
 
 private const val PREFS_NAME = "reader_sync_imports"
@@ -180,8 +192,40 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
             bookCoverAnchorYPx = bookCoverAnchorYPx,
             bookCoverViewportX = bookCoverViewportX,
             bookCoverViewportY = bookCoverViewportY,
-            addedAtMs = item.optLong("addedAtMs", 0L)
+            addedAtMs = item.optLong("addedAtMs", 0L),
+            inHome = item.optBoolean("inHome", true)
         )
+    }
+
+    val loadedShelves = mutableListOf<BookShelf>()
+    val shelvesArray = obj.optJSONArray("shelves") ?: JSONArray()
+    for (i in 0 until shelvesArray.length()) {
+        val item = shelvesArray.optJSONObject(i) ?: continue
+        val name = item.optString("name").trim()
+        if (validateShelfName(name, loadedShelves) != ShelfNameValidation.Valid) continue
+        val rawId = item.optString("id").trim()
+        val id = rawId.ifBlank { "legacy-shelf-$i-${name.hashCode()}" }
+        if (loadedShelves.any { it.id == id }) continue
+        val bookIds = mutableListOf<String>()
+        val bookIdsArray = item.optJSONArray("bookIds") ?: JSONArray()
+        for (j in 0 until bookIdsArray.length()) {
+            val bookId = bookIdsArray.optString(j).trim()
+            if (bookId.isNotBlank() && bookId !in bookIds) bookIds += bookId
+        }
+        loadedShelves += BookShelf(id = id, name = name, bookIds = bookIds)
+    }
+    val validBookIds = books.mapTo(mutableSetOf()) { it.id }
+    val shelves = normalizedShelfBookIds(
+        shelves = loadedShelves,
+        validBookIds = validBookIds
+    )
+    val shelfLibraryOrder = mutableListOf<String>()
+    val orderArray = obj.optJSONArray("shelfLibraryOrder") ?: JSONArray()
+    for (i in 0 until orderArray.length()) {
+        val bookId = orderArray.optString(i).trim()
+        if (bookId.isNotBlank() && bookId in validBookIds && bookId !in shelfLibraryOrder) {
+            shelfLibraryOrder += bookId
+        }
     }
 
     return PersistedImports(
@@ -199,7 +243,12 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
         homeLibraryView = obj.optString("homeLibraryView").trim().ifBlank { "BOOKSHELF" },
         homeCoverAspect = obj.optString("homeCoverAspect").trim().ifBlank { "SQUARE" },
         homeLibrarySort = obj.optString("homeLibrarySort").trim().ifBlank { "RECENT" },
-        dictionaries = dictionaries
+        shelfLibraryView = obj.optString("shelfLibraryView").trim().ifBlank { "BOOKSHELF" },
+        shelfLibraryCoverAspect = obj.optString("shelfLibraryCoverAspect").trim().ifBlank { "BOOK" },
+        shelfLibrarySort = obj.optString("shelfLibrarySort").trim().ifBlank { "RECENT" },
+        dictionaries = dictionaries,
+        shelves = shelves,
+        shelfLibraryOrder = shelfLibraryOrder
     )
 }
 
@@ -242,6 +291,7 @@ internal fun savePersistedImports(context: Context, state: PersistedImports) {
                         put("bookCoverAnchorYPx", book.bookCoverAnchorYPx ?: JSONObject.NULL)
                         // 少了这一行，"最近"排序里的导入时间在重启后就是 0，刚导入的书会掉回列表底部
                         put("addedAtMs", book.addedAtMs)
+                        put("inHome", book.inHome)
                     })
                 }
             }
@@ -250,6 +300,32 @@ internal fun savePersistedImports(context: Context, state: PersistedImports) {
         put("homeLibraryView", state.homeLibraryView)
         put("homeCoverAspect", state.homeCoverAspect)
         put("homeLibrarySort", state.homeLibrarySort)
+        put("shelfLibraryView", state.shelfLibraryView)
+        put("shelfLibraryCoverAspect", state.shelfLibraryCoverAspect)
+        put("shelfLibrarySort", state.shelfLibrarySort)
+        put(
+            "shelves",
+            JSONArray().apply {
+                state.shelves.forEach { shelf ->
+                    put(JSONObject().apply {
+                        put("id", shelf.id)
+                        put("name", shelf.name)
+                        put(
+                            "bookIds",
+                            JSONArray().apply {
+                                shelf.bookIds.forEach { bookId -> put(bookId) }
+                            }
+                        )
+                    })
+                }
+            }
+        )
+        put(
+            "shelfLibraryOrder",
+            JSONArray().apply {
+                state.shelfLibraryOrder.forEach { bookId -> put(bookId) }
+            }
+        )
         put(
             "dictionaries",
             JSONArray().apply {

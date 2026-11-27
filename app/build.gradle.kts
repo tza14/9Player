@@ -3,6 +3,13 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// BookReaderScreen 是超大 composable；保留 Compose 源码信息会让 ART 校验器在
+// 一个 rememberComposableLambda 调用处把同一个寄存器同时当成对象和 int（VerifyError）。
+// 关掉源码信息既能缩小该方法，也能避开这次寄存器类型合并。
+composeCompiler {
+    includeSourceInformation.set(false)
+}
+
 android {
     namespace = "moe.tekuza.m9player"
     ndkVersion = "28.2.13676358"

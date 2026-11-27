@@ -1,6 +1,7 @@
 package moe.tekuza.m9player
 
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -195,6 +196,10 @@ internal fun AddBookDialog(
     ebookName: String?,
     ebookUri: Uri?,
     autoMoveToAudiobookFolder: Boolean,
+    shelfLibraryEnabled: Boolean,
+    importToHome: Boolean,
+    onImportToHomeChange: (Boolean) -> Unit,
+    targetShelfName: String?,
     srtLoading: Boolean,
     onPickFolder: () -> Unit,
     onClearFolderSelection: () -> Unit,
@@ -271,6 +276,27 @@ internal fun AddBookDialog(
                         Text(stringResource(R.string.add_book_ebook_only_enabled_hint))
                     } else if (audioUri == null || srtName == null) {
                         Text(stringResource(R.string.add_book_ebook_requires_audio_srt))
+                    }
+                }
+                if (shelfLibraryEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onImportToHomeChange(!importToHome) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = importToHome,
+                            onCheckedChange = null
+                        )
+                        Text(stringResource(R.string.add_book_import_to_home))
+                    }
+                    if (!targetShelfName.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(R.string.add_book_import_to_shelf, targetShelfName),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

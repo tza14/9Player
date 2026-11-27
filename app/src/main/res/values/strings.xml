@@ -25,6 +25,36 @@
     <string name="common_unknown">未知</string>
     <string name="common_empty_option">(空)</string>
 
+    <string name="shelf_library_title">书架库</string>
+    <string name="shelf_uncategorized">未分类</string>
+    <string name="shelf_book_count">%1$d 本</string>
+    <string name="shelf_empty_hint">还没有书。点下面的「新建书架」开始整理，或从主页导入。</string>
+    <string name="shelf_drop_to">放到「%1$s」</string>
+    <string name="shelf_add_shelf">新建书架</string>
+    <string name="shelf_add">添加</string>
+    <string name="shelf_new_shelf_menu">新建书架…</string>
+    <string name="shelf_move_selected_count">已选 %1$d 本</string>
+    <string name="shelf_settings_title">书架设置</string>
+    <string name="shelf_settings_empty">还没有书架。在下面输入名称新建一个。</string>
+    <string name="shelf_name_label">书架名称</string>
+    <string name="shelf_name_exists">已有同名书架</string>
+    <string name="shelf_rename_shelf">修改书架名称</string>
+    <string name="shelf_delete_shelf">删除书架</string>
+    <string name="shelf_delete_message">删除「%1$s」后，里面的书会回到「未分类」，书本身不会被删除。</string>
+    <string name="shelf_move_up">上移</string>
+    <string name="shelf_move_down">下移</string>
+    <string name="shelf_status_created">已新建书架「%1$s」。</string>
+    <string name="shelf_status_created_with_books">已新建书架「%2$s」，并移入 %1$d 本书。</string>
+    <string name="shelf_status_deleted">已删除书架「%1$s」，书已回到未分类。</string>
+    <string name="shelf_status_moved">已将 %1$d 本书移到「%2$s」。</string>
+    <string name="shelf_status_moved_unshelved">已将 %1$d 本书移到未分类。</string>
+    <string name="settings_shelf_library_title">书架库</string>
+    <string name="add_book_import_to_home">同时导入主页</string>
+    <string name="add_book_import_to_shelf">导入到「%1$s」</string>
+    <string name="home_no_books_library_only">书架库里还有 %1$d 本书，左右滑动或点书架图标查看。</string>
+    <string name="status_book_imported_to_shelf">已放入「%1$s」。</string>
+    <string name="status_book_imported_library_only">只在书架库显示（未加入主页）。</string>
+
     <string name="collections_title">收藏</string>
     <string name="collections_count">共 %1$d 条</string>
     <string name="collections_empty">暂无收藏。</string>
@@ -125,9 +155,6 @@
     <string name="home_refresh">刷新</string>
     <string name="home_add_book">+</string>
     <string name="home_clear">清空</string>
-    <string name="home_bookshelf_title">我的书架</string>
-    <string name="home_delete_selected">删除(%1$d)</string>
-    <string name="home_cancel_selection">取消选择</string>
     <string name="home_display_menu">显示</string>
     <string name="home_display_bookshelf">书架</string>
     <string name="home_display_list">列表</string>
@@ -152,6 +179,8 @@
     <string name="home_subtitle_attached">附字幕</string>
     <string name="home_ebook_attached">附电子书</string>
     <string name="home_selected">已选中</string>
+    <string name="home_delete_selected">删除(%1$d)</string>
+    <string name="home_cancel_selection">取消选择</string>
     <string name="home_opened">已打开</string>
     <string name="home_rename_book">修改名称</string>
     <string name="home_book_name">名称</string>
