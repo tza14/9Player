@@ -4311,139 +4311,81 @@ private fun ReaderSyncScreen() {
                         HomeLibrarySort.MANUAL -> homeBooks
                     }
                 }
-                // ---- 手动排序拖拽（MANUAL 模式；延迟落位模型）----
-                // 拖动中不改列表顺序：只记录「起点/目标槽位」，其它卡片弹簧让位显示空隙，
-                // 松手才一次性落位并持久化（与词典列表拖拽同款模型）。
-                // 几何量全部使用「内容坐标系」（见 shelfColumnCoords / dragFingerContent）：
-                // 卡片槽位与手指位置对页面滚动免疫，卡片滚出视口也保持真实，
-                // 避免了窗口坐标在视口外退化(裁剪/(0,0))导致的目标错乱与反向拖回失效。
-                var draggingBookId by remember { mutableStateOf<String?>(null) }
-                // 抓取点：长按时手指相对被拖卡片槽位的偏移（内容坐标，拖动期间恒定）。
-                var dragPressStart by remember { mutableStateOf(Offset.Zero) }
-                var dragStartIndex by remember { mutableIntStateOf(-1) }
-                var dragTargetIndex by remember { mutableIntStateOf(-1) }
-                // 拖动期间其它卡片的让位位移（只作用于视觉，不改布局/列表）。
-                val dragDisplacementMap = remember { mutableStateMapOf<String, Offset>() }
+                // 主页和书架库共用的手动排序状态机。
+                val manualReorder = remember { ManualReorderState() }
+                manualReorder.onRename = { bookId ->
+                    readerBooks.firstOrNull { it.id == bookId }?.let(::requestRenameBook)
+                }
+                manualReorder.onDrop = { bookId, _, targetBookId, placeAfter ->
+                    if (targetBookId != null && targetBookId != bookId) {
+                        val list = readerBooks.toMutableList()
+                        val from = list.indexOfFirst { it.id == bookId }
+                        val target = list.indexOfFirst { it.id == targetBookId }
+                        if (from >= 0 && target >= 0) {
+                            val moving = list.removeAt(from)
+                            val remainingTarget = list.indexOfFirst { it.id == targetBookId }
+                            list.add(
+                                (remainingTarget + if (placeAfter) 1 else 0)
+                                    .coerceIn(0, list.size),
+                                moving,
+                            )
+                            readerBooks = list
+                            persistImportState()
+                        }
+                    }
+                }
+                val draggingBookId = manualReorder.draggingId
+                val dragDisplacementMap = manualReorder.displacement
+                var suppressHomeClickId by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(suppressHomeClickId, draggingBookId) {
+                    if (suppressHomeClickId != null && draggingBookId == null) {
+                        delay(300)
+                        suppressHomeClickId = null
+                    }
+                }
                 // 卡片实际槽位（内容坐标矩形，由 onGloballyPositioned 换算；随布局刷新）。
                 val shelfCardBounds = remember { mutableStateMapOf<String, Rect>() }
                 // 拖到视口边缘自动滚动：边缘检测带宽度（px）
                 val dragAutoScrollEdgePx = with(LocalDensity.current) { 72.dp.toPx() }
-
-                fun resetDragStates() {
-                    draggingBookId = null
-                    dragPressStart = Offset.Zero
-                    dragStartIndex = -1
-                    dragTargetIndex = -1
-                    dragDisplacementMap.clear()
-                }
+                val dragItemGapPx = with(LocalDensity.current) { 12.dp.toPx() }
 
                 // 手指当前的真实内容位置：观察器值 + 观察器之后发生的滚动增量。
-                // （dragFingerContent/dragFingerScrollAnchor 由 mainContentModifier 上的
-                // 观察器按事件写入，见其上方的 pointerInput。）
                 fun currentFingerContent(): Offset = Offset(
                     dragFingerContent.x,
                     dragFingerContent.y + (mainPageScrollState.value - dragFingerScrollAnchor)
                 )
-
-                // 手指相对视口顶部的内容行距（窗口坐标意义）：内容 y - 滚动值。
                 fun fingerViewportRelativeY(): Float =
                     currentFingerContent().y - mainPageScrollState.value
-
-                // 让位位移：起点与目标之间(不含被拖卡片)的其它卡片，向空出的方向平移一个槽位。
-                fun rebuildDisplacementMap() {
-                    val draggedId = draggingBookId ?: return
-                    val start = dragStartIndex
-                    val target = dragTargetIndex
-                    if (start < 0 || target < 0) return
-                    val order = displayedBooks
-                    val updates = mutableMapOf<String, Offset>()
-                    // 两支互为镜像：取"另一侧相邻槽位"的位置做对齐（往下拖取前一个槽位，
-                    // 往上拖取后一个槽位），所以统一成 neighbor = i - step。
-                    val step = if (target > start) 1 else -1
-                    val firstIndex = if (step == 1) start + 1 else target
-                    val lastIndex = if (step == 1) target else start - 1
-                    for (i in firstIndex..lastIndex) {
-                        val neighbor = i - step
-                        if (i !in order.indices || neighbor !in order.indices) continue
-                        val neighborTopLeft = shelfCardBounds[order[neighbor].id]?.topLeft ?: continue
-                        val cur = shelfCardBounds[order[i].id]?.topLeft ?: continue
-                        updates[order[i].id] = Offset(neighborTopLeft.x - cur.x, neighborTopLeft.y - cur.y)
+                fun reorderItems(): List<ReorderItem> = displayedBooks.mapNotNull { book ->
+                    shelfCardBounds[book.id]?.let { bounds ->
+                        ReorderItem(book.id, "", bounds)
                     }
-                    dragDisplacementMap.clear()
-                    dragDisplacementMap.putAll(updates)
                 }
-
-                // 手指(拖影中心)落在哪个槽位，落点就定到哪个下标；无命中取最近槽位。
                 fun updateDragTarget() {
-                    val draggedId = draggingBookId ?: return
-                    val draggedSlot = shelfCardBounds[draggedId] ?: return
-                    val order = displayedBooks
-                    if (order.isEmpty()) return
-                    val center = currentFingerContent() - dragPressStart +
-                        Offset(draggedSlot.width / 2f, draggedSlot.height / 2f)
-                    var containsIdx = -1
-                    var best = dragStartIndex.coerceIn(order.indices)
-                    var bestDist = Float.POSITIVE_INFINITY
-                    for ((idx, book) in order.withIndex()) {
-                        val rect = shelfCardBounds[book.id] ?: continue
-                        if (rect.contains(center)) {
-                            containsIdx = idx
-                            break
-                        }
-                        val d = (rect.center - center).getDistance()
-                        if (d < bestDist) {
-                            bestDist = d
-                            best = idx
-                        }
-                    }
-                    val target = if (containsIdx >= 0) containsIdx else best
-                    if (target != dragTargetIndex) {
-                        dragTargetIndex = target
-                        rebuildDisplacementMap()
-                    }
-                }
-
-                // 松手落位：removeAt(起点) 后插入目标下标（与让位动画的终点一致）。
-                fun dropDragMove(fromId: String, targetIndex: Int) {
-                    // targetIndex 是「主页可见书」里的槽位；readerBooks 里可能还夹着
-                    // 只在书架库里的书，所以不能直接拿 targetIndex 当全量下标。
-                    val targetBookId = displayedBooks.getOrNull(targetIndex)?.id ?: return
-                    val list = readerBooks.toMutableList()
-                    val from = list.indexOfFirst { it.id == fromId }
-                    if (from < 0 || fromId == targetBookId) return
-                    val movingDown = list.indexOfFirst { it.id == targetBookId } > from
-                    val item = list.removeAt(from)
-                    val target = list.indexOfFirst { it.id == targetBookId }
-                    if (target < 0) return
-                    list.add((target + if (movingDown) 1 else 0).coerceIn(0, list.size), item)
-                    readerBooks = list
-                    persistImportState()
+                    manualReorder.update(
+                        fingerAt = currentFingerContent(),
+                        items = reorderItems(),
+                        itemGapPx = dragItemGapPx,
+                    )
                 }
 
                 /**
                  * 手动排序长按手势（MANUAL 模式启用）：
                  * 长按后移动 = 拖动重排；长按后原地抬起 = 重命名。
-                 * 与 combinedClickable 的点击共存（快速点击仍由它处理，长按回调在
-                 * 手动模式下置空，避免两个长按计时器同时触发）。
+                 * 不在长按瞬间拿起卡片，必须先超过触摸阈值。
                  */
                 fun Modifier.manualReorderDrag(bookId: String, onRename: () -> Unit): Modifier {
                     if (!manualSortTrackEnabled) return this
-                    // key 必须包含列表本身：落位会更换 readerBooks/displayedBooks，
-                    // 若只按 size 键控，闭包里的 displayedBooks 会停留在旧顺序，
-                    // 使连续多次拖拽的目标下标与实际槽位错位。
                     return this.pointerInput(bookId, manualSortTrackEnabled, displayedBooks) {
                         val autoScrollEdgePx = dragAutoScrollEdgePx
-                        // 心跳（约 60fps）：手指贴近视口上/下边缘时自动滚动页面；
-                        // 滚动/停留期间持续按手指内容位置刷新落点与让位动画目标。
                         coroutineScope {
                             val tickerJob = launch {
                                 while (isActive) {
-                                    if (draggingBookId == bookId) {
+                                    if (manualReorder.draggingId == bookId) {
                                         val bounds = shelfViewportBounds
                                         if (bounds != null && mainPageScrollState.maxValue > 0) {
                                             val vpHeight = bounds.height
                                             if (vpHeight > autoScrollEdgePx * 2) {
-                                                // 手指在内容坐标系；相对视口顶部的行距 = 内容y - scroll。
                                                 val relY = fingerViewportRelativeY()
                                                 val dir = when {
                                                     relY < autoScrollEdgePx -> -1
@@ -4482,20 +4424,16 @@ private fun ReaderSyncScreen() {
                                         ?: return@awaitEachGesture
                                     val longPress = awaitLongPressOrCancellation(down.id)
                                         ?: return@awaitEachGesture
-                                    dragPressStart = longPress.position
+                                    suppressHomeClickId = bookId
                                     var startedDrag = false
                                     var slopAccum = Offset.Zero
-                                    var lastPos = longPress.position
-                                    var ended = false
+                                    var lastPos = down.position
                                     try {
-                                        while (!ended) {
+                                        while (true) {
                                             val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull { it.id == down.id }
                                             if (change == null || !change.pressed) {
-                                                // 长按已成立：吞掉抬起事件，避免 combinedClickable 的
-                                                // onClick 在重命名/拖拽结束后再次触发（如同时打开书籍）。
                                                 change?.consume()
-                                                ended = true
                                                 break
                                             }
                                             val pos = change.position
@@ -4507,35 +4445,31 @@ private fun ReaderSyncScreen() {
                                                     abs(slopAccum.x) > viewConfiguration.touchSlop ||
                                                     abs(slopAccum.y) > viewConfiguration.touchSlop
                                                 ) {
+                                                    val bounds = shelfCardBounds[bookId]
+                                                        ?: return@awaitEachGesture
                                                     startedDrag = true
-                                                    draggingBookId = bookId
-                                                    val startIdx = displayedBooks.indexOfFirst { it.id == bookId }
-                                                    dragStartIndex = startIdx
-                                                    dragTargetIndex = startIdx
-                                                    dragDisplacementMap.clear()
+                                                    // 用长按点在卡片内的本地坐标换算内容坐标，
+                                                    // 不依赖主列观察器是否已经收到这一帧。
+                                                    manualReorder.begin(
+                                                        id = bookId,
+                                                        fingerAtStart = bounds.topLeft + longPress.position,
+                                                        bounds = bounds,
+                                                    )
                                                 }
                                             }
                                             if (startedDrag) {
-                                                // 手指位置由主列观察器（内容坐标，滚出视口仍可靠）维护。
                                                 change.consume()
                                                 updateDragTarget()
                                             }
                                         }
                                         if (startedDrag) {
-                                            // 延迟落位：松手时一次性移动并持久化
-                                            if (dragTargetIndex != dragStartIndex) {
-                                                dropDragMove(bookId, dragTargetIndex)
-                                            }
-                                            resetDragStates()
-                                        } else if (ended) {
-                                            // 长按后原地抬起：重命名
-                                            dragPressStart = Offset.Zero
+                                            manualReorder.end()
+                                        } else {
                                             onRename()
                                         }
                                     } finally {
-                                        // 手势结束或协程被取消（如节点销毁）都清理拖拽态，避免拖影卡死。
-                                        if (draggingBookId == bookId) {
-                                            resetDragStates()
+                                        if (manualReorder.draggingId == bookId) {
+                                            manualReorder.cancel()
                                         }
                                     }
                                 }
@@ -4547,16 +4481,12 @@ private fun ReaderSyncScreen() {
                 }
 
                 fun Modifier.dragVisual(bookId: String): Modifier {
-                    if (draggingBookId != bookId) return this
-                    // 在组合阶段读取状态，交给 graphicsLayer 做绘制阶段平移；
-                    // 不在 layer lambda 里读 Compose 状态，避免不触发重绘。
-                    val origin = shelfCardBounds[bookId]?.topLeft ?: Offset.Zero
-                    val finger = currentFingerContent()
-                    val translationX = finger.x - origin.x - dragPressStart.x
-                    val translationY = finger.y - origin.y - dragPressStart.y
+                    if (manualReorder.draggingId != bookId) return this
+                    val bounds = shelfCardBounds[bookId] ?: return this
+                    val translation = manualReorder.translationFor(bookId, bounds)
                     return this.graphicsLayer {
-                        this.translationX = translationX
-                        this.translationY = translationY
+                        translationX = translation.x
+                        translationY = translation.y
                         alpha = 0.92f
                     }
                 }
@@ -4571,7 +4501,9 @@ private fun ReaderSyncScreen() {
                         .zIndex(if (draggingBookId == book.id) 1f else 0f)
                         .combinedClickable(
                             onClick = {
-                                if (isBookSelectionMode) {
+                                if (suppressHomeClickId == book.id) {
+                                    suppressHomeClickId = null
+                                } else if (isBookSelectionMode) {
                                     toggleBookSelection(book.id)
                                 } else if (homeCoverFocusEditMode && homeCoverAspect == HomeCoverAspect.BOOK) {
                                     // Cover focus edit mode only reacts to cover taps.
