@@ -36,6 +36,7 @@ internal class ManualReorderState {
         private set
 
     private var grabOffset = Offset.Zero
+    private var startBounds: Rect? = null
     private var startSectionKey: String? = null
     private var startIndex = -1
 
@@ -47,6 +48,7 @@ internal class ManualReorderState {
         draggingId = id
         finger = fingerAtStart
         grabOffset = fingerAtStart - bounds.topLeft
+        startBounds = bounds
         startSectionKey = null
         startIndex = -1
         moved = false
@@ -60,11 +62,15 @@ internal class ManualReorderState {
         fingerAt: Offset,
         items: List<ReorderItem>,
         itemGapPx: Float,
-        targetPoint: Offset = fingerAt,
     ) {
         val id = draggingId ?: return
         finger = fingerAt
         moved = true
+        // 和主页原实现一致：用被拖卡片中心命中槽位，而不是手指点。
+        // 书架库也用它，拖动时目标判定不会因为抓在卡片边缘而偏一格。
+        val targetPoint = startBounds?.let { bounds ->
+            fingerAt + bounds.center - (bounds.topLeft + grabOffset)
+        } ?: fingerAt
         val sourceItem = items.firstOrNull { it.id == id }
         val sourceSectionKey = sourceItem?.sectionKey
         val sourceItems = if (sourceSectionKey != null) {
@@ -130,14 +136,13 @@ internal class ManualReorderState {
         return finger - bounds.topLeft - grabOffset
     }
 
-    /** 卡片中心在手指拖动时的位置；主页用它命中槽位，书架库直接用手指。 */
-    fun dragCenter(fingerAt: Offset, bounds: Rect): Offset =
-        fingerAt + bounds.center - (bounds.topLeft + grabOffset)
+
 
     private fun reset() {
         draggingId = null
         finger = Offset.Zero
         grabOffset = Offset.Zero
+        startBounds = null
         startSectionKey = null
         startIndex = -1
         moved = false

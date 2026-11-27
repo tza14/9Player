@@ -41,7 +41,7 @@ class ManualReorderStateTest {
     fun crossSectionTargetGetsDisplaced() {
         val state = ManualReorderState()
         state.begin("a", Offset(10f, 10f), items[0].bounds)
-        state.update(Offset(50f, 350f), items, 0f)
+        state.update(Offset(50f, 250f), items, 0f)
         assertEquals("s2", state.targetSectionKey)
         assertEquals("c", state.targetId)
         assertTrue(state.displacement.containsKey("c"))
