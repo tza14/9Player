@@ -483,10 +483,21 @@ internal fun ShelfLibraryPage(
             val insertIndex = (targetBookIndex + if (targetPlaceAfter) 1 else 0)
                 .coerceIn(0, books.size)
             for (index in insertIndex until books.size) {
-                if (index == 0) continue
-                val previous = bookBounds[books[index - 1].id] ?: continue
                 val current = bookBounds[books[index].id] ?: continue
-                result[books[index].id] = previous.topLeft - current.topLeft
+                if (index == insertIndex) {
+                    // 插入到目标书架第一个位置时没有“前一个槽位”可对齐，
+                    // 用下一行的位置向下让一格；单本书时用自身高度 + 间距。
+                    val next = books.getOrNull(index + 1)
+                        ?.let { bookBounds[it.id] }
+                    result[books[index].id] = if (next != null) {
+                        next.topLeft - current.topLeft
+                    } else {
+                        Offset(0f, current.height + with(density) { 10.dp.toPx() })
+                    }
+                } else {
+                    val previous = bookBounds[books[index - 1].id] ?: continue
+                    result[books[index].id] = previous.topLeft - current.topLeft
+                }
             }
             val sourceSection = sections.firstOrNull { it.key == dragSourceSectionKey }
             val sourceIndex = sourceSection?.books?.indexOfFirst { it.id == draggingBookId } ?: -1
@@ -515,6 +526,31 @@ internal fun ShelfLibraryPage(
                 val next = bookBounds[books[index + 1].id] ?: continue
                 val current = bookBounds[books[index].id] ?: continue
                 result[books[index].id] = next.topLeft - current.topLeft
+            }
+        }
+        result
+    }
+    val headerDisplacementByKey: Map<String, Offset> = run {
+        if (draggingShelfId == null || shelfDragTargetKey == null) {
+            return@run emptyMap()
+        }
+        val sourceIndex = sections.indexOfFirst { it.shelf?.id == draggingShelfId }
+        val targetIndex = sections.indexOfFirst { it.key == shelfDragTargetKey }
+        if (sourceIndex < 0 || targetIndex < 0 || sourceIndex == targetIndex) {
+            return@run emptyMap()
+        }
+        val result = mutableMapOf<String, Offset>()
+        if (sourceIndex < targetIndex) {
+            for (index in sourceIndex + 1..targetIndex) {
+                val previous = headerBounds[sections[index - 1].key] ?: continue
+                val current = headerBounds[sections[index].key] ?: continue
+                result[sections[index].key] = previous.topLeft - current.topLeft
+            }
+        } else {
+            for (index in targetIndex until sourceIndex) {
+                val next = headerBounds[sections[index + 1].key] ?: continue
+                val current = headerBounds[sections[index].key] ?: continue
+                result[sections[index].key] = next.topLeft - current.topLeft
             }
         }
         result
@@ -829,6 +865,7 @@ internal fun ShelfLibraryPage(
                         } else {
                             Offset.Zero
                         },
+                        displacement = headerDisplacementByKey[section.key] ?: Offset.Zero,
                         onBounds = { bounds -> headerBounds[section.key] = bounds },
                         onDragStart = { fingerRoot ->
                             section.shelf?.let { startShelfDrag(it.id, fingerRoot) }
@@ -964,6 +1001,7 @@ internal fun ShelfLibraryPage(
                 book = draggedBook,
                 coverAspect = coverAspect,
                 width = widthDp,
+                playbackPercent = snapshots[draggedBook.id]?.progressPercent ?: 0,
                 modifier = Modifier
                     .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                     .zIndex(10f)
@@ -1017,6 +1055,7 @@ private fun ShelfDragPreview(
     book: ReaderBook,
     coverAspect: HomeCoverAspect,
     width: androidx.compose.ui.unit.Dp,
+    playbackPercent: Int,
     modifier: Modifier = Modifier
 ) {
     val displayCover = book.displayCoverFor(coverAspect)
@@ -1027,8 +1066,8 @@ private fun ShelfDragPreview(
         shadowElevation = 10.dp
     ) {
         Column(
-            modifier = Modifier.padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -1040,7 +1079,7 @@ private fun ShelfDragPreview(
                             1f
                         }
                     )
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(12.dp))
             ) {
                 ShelfCoverImage(
                     book = book,
@@ -1049,9 +1088,29 @@ private fun ShelfDragPreview(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$playbackPercent%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LinearProgressIndicator(
+                    progress = { (playbackPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                )
+            }
             Text(
                 text = book.title,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.titleSmall,
+                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1070,6 +1129,7 @@ private fun ShelfLibraryHeader(
     isDropTarget: Boolean,
     manualSortEnabled: Boolean,
     dragOffset: Offset,
+    displacement: Offset,
     onBounds: (Rect) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1091,15 +1151,28 @@ private fun ShelfLibraryHeader(
     var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     var suppressClickUntil by remember { mutableLongStateOf(0L) }
+    val animatedDisplacement by animateOffsetAsState(
+        targetValue = displacement,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy,
+        ),
+        label = "shelf-header-displacement-${section.key}",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .offset {
-                IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
-            }
+            // 必须在视觉 offset 外层记录槽位，否则 bounds 会把自己/别人的
+            // 让位位移算进去，目标检测和让位计算会互相追着跑。
             .onGloballyPositioned {
                 boundsInRoot = it.boundsInRoot()
                 onBounds(boundsInRoot)
+            }
+            .offset {
+                IntOffset(
+                    (dragOffset.x + animatedDisplacement.x).roundToInt(),
+                    (dragOffset.y + animatedDisplacement.y).roundToInt(),
+                )
             }
             .clip(RoundedCornerShape(10.dp))
             .background(container)
