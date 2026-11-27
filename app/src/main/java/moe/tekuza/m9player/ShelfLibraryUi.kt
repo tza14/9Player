@@ -445,90 +445,121 @@ internal fun ShelfLibraryPage(
         !isSelectionMode &&
         !coverFocusEditMode
     val density = LocalDensity.current
-    var draggingBookId by remember { mutableStateOf<String?>(null) }
+    val manualReorder = remember { ManualReorderState() }
+    manualReorder.onRename = { bookId ->
+        books.firstOrNull { it.id == bookId }?.let(onRenameBook)
+    }
+    manualReorder.onDrop = { bookId, sectionKey, targetBookId, placeAfter ->
+        sections.firstOrNull { it.key == sectionKey }?.let { targetSection ->
+            onMoveBookInManualOrder(
+                bookId,
+                targetSection.shelf?.id,
+                targetBookId,
+                placeAfter,
+            )
+        }
+    }
+    val draggingBookId = manualReorder.draggingId
+    val displacementByBook = manualReorder.displacement
+    val targetSectionKey = manualReorder.targetSectionKey
+    val targetBookId = manualReorder.targetId
+    val targetPlaceAfter = manualReorder.targetPlaceAfter
+    val dragFingerRoot = manualReorder.finger
+    var dragStartRoot by remember { mutableStateOf(Offset.Zero) }
     var draggingShelfId by remember { mutableStateOf<String?>(null) }
     var shelfDragStartRoot by remember { mutableStateOf(Offset.Zero) }
     var shelfDragFingerRoot by remember { mutableStateOf(Offset.Zero) }
     var shelfDragMoved by remember { mutableStateOf(false) }
     var shelfDragTargetKey by remember { mutableStateOf<String?>(null) }
     var suppressBookClickId by remember { mutableStateOf<String?>(null) }
-    var dragSourceSectionKey by remember { mutableStateOf<String?>(null) }
-    var dragSourceIndex by remember { mutableIntStateOf(-1) }
-    var dragStartRoot by remember { mutableStateOf(Offset.Zero) }
-    var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
-    var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
-    var dragMoved by remember { mutableStateOf(false) }
-    var targetSectionKey by remember { mutableStateOf<String?>(null) }
-    var targetBookId by remember { mutableStateOf<String?>(null) }
-    var targetShelfId by remember { mutableStateOf<String?>(null) }
-    var targetIndex by remember { mutableIntStateOf(0) }
-    var targetPlaceAfter by remember { mutableStateOf(false) }
     val bookBounds = remember { mutableStateMapOf<String, Rect>() }
     val headerBounds = remember { mutableStateMapOf<String, Rect>() }
     var pageBounds by remember { mutableStateOf<Rect?>(null) }
     var listViewportBounds by remember { mutableStateOf<Rect?>(null) }
     val draggedBook = books.firstOrNull { it.id == draggingBookId }
-    val displacementByBook: Map<String, Offset> = run {
-        if (draggingBookId == null || targetSectionKey == null) {
-            return@run emptyMap()
-        }
-        val section = sections.firstOrNull { it.key == targetSectionKey } ?: return@run emptyMap()
-        val books = section.books
-        val result = mutableMapOf<String, Offset>()
-        if (targetSectionKey != dragSourceSectionKey) {
-            // 跨书架拖动：目标书架从插入点开始向下让出一个位置，
-            // 源书架被拖走的位置则向上补位。
-            val targetBookIndex = books.indexOfFirst { it.id == targetBookId }
-            if (targetBookIndex < 0) return@run emptyMap()
-            val insertIndex = (targetBookIndex + if (targetPlaceAfter) 1 else 0)
-                .coerceIn(0, books.size)
-            for (index in insertIndex until books.size) {
-                val current = bookBounds[books[index].id] ?: continue
-                if (index == insertIndex) {
-                    // 插入到目标书架第一个位置时没有“前一个槽位”可对齐，
-                    // 用下一行的位置向下让一格；单本书时用自身高度 + 间距。
-                    val next = books.getOrNull(index + 1)
-                        ?.let { bookBounds[it.id] }
-                    result[books[index].id] = if (next != null) {
-                        next.topLeft - current.topLeft
-                    } else {
-                        Offset(0f, current.height + with(density) { 10.dp.toPx() })
-                    }
-                } else {
-                    val previous = bookBounds[books[index - 1].id] ?: continue
-                    result[books[index].id] = previous.topLeft - current.topLeft
-                }
-            }
-            val sourceSection = sections.firstOrNull { it.key == dragSourceSectionKey }
-            val sourceIndex = sourceSection?.books?.indexOfFirst { it.id == draggingBookId } ?: -1
-            if (sourceSection != null && sourceIndex >= 0) {
-                for (index in sourceIndex + 1 until sourceSection.books.size) {
-                    val next = bookBounds[sourceSection.books[index - 1].id] ?: continue
-                    val current = bookBounds[sourceSection.books[index].id] ?: continue
-                    result[sourceSection.books[index].id] = next.topLeft - current.topLeft
-                }
-            }
-            return@run result
-        }
-        val sourceIndex = books.indexOfFirst { it.id == draggingBookId }
-        val targetIndex = books.indexOfFirst { it.id == targetBookId }
-        if (sourceIndex < 0 || targetIndex < 0 || sourceIndex == targetIndex) {
-            return@run emptyMap()
-        }
-        if (sourceIndex < targetIndex) {
-            for (index in sourceIndex + 1..targetIndex) {
-                val previous = bookBounds[books[index - 1].id] ?: continue
-                val current = bookBounds[books[index].id] ?: continue
-                result[books[index].id] = previous.topLeft - current.topLeft
-            }
-        } else {
-            for (index in targetIndex until sourceIndex) {
-                val next = bookBounds[books[index + 1].id] ?: continue
-                val current = bookBounds[books[index].id] ?: continue
-                result[books[index].id] = next.topLeft - current.topLeft
+
+    fun reorderItems(): List<ReorderItem> = sections.flatMap { section ->
+        section.books.mapNotNull { book ->
+            bookBounds[book.id]?.let { bounds ->
+                ReorderItem(book.id, section.key, bounds)
             }
         }
-        result
+    }
+    fun updateManualTarget() {
+        if (draggingBookId == null) return
+        manualReorder.update(
+            fingerAt = manualReorder.finger,
+            items = reorderItems(),
+            itemGapPx = with(density) { 10.dp.toPx() },
+        )
+    }
+    fun startManualDragAtRoot(bookId: String, fingerRoot: Offset) {
+        // 长按后的抬手不能被卡片的 onClick 当成普通点击（否则会直接打开书）。
+        suppressBookClickId = bookId
+        val bounds = bookBounds[bookId] ?: return
+        dragStartRoot = fingerRoot
+        manualReorder.begin(bookId, fingerRoot, bounds)
+    }
+    fun moveManualDrag(total: Offset) {
+        if (manualReorder.draggingId == null) return
+        manualReorder.update(
+            fingerAt = dragStartRoot + total,
+            items = reorderItems(),
+            itemGapPx = with(density) { 10.dp.toPx() },
+        )
+    }
+    fun endManualDrag() {
+        manualReorder.end()
+        dragStartRoot = Offset.Zero
+    }
+    fun resetManualDrag() {
+        manualReorder.cancel()
+        dragStartRoot = Offset.Zero
+    }
+
+    fun resetShelfDrag() {
+        draggingShelfId = null
+        shelfDragStartRoot = Offset.Zero
+        shelfDragFingerRoot = Offset.Zero
+        shelfDragMoved = false
+        shelfDragTargetKey = null
+    }
+    fun startShelfDrag(shelfId: String, fingerRoot: Offset) {
+        draggingShelfId = shelfId
+        shelfDragStartRoot = fingerRoot
+        shelfDragFingerRoot = fingerRoot
+        shelfDragMoved = false
+        shelfDragTargetKey = null
+    }
+    fun updateShelfDragTarget() {
+        val finger = shelfDragFingerRoot
+        val target = sections.firstOrNull { section ->
+            section.shelf?.id != draggingShelfId &&
+                headerBounds[section.key]?.contains(finger) == true
+        }
+        shelfDragTargetKey = target?.key
+    }
+    fun moveShelfDrag(total: Offset) {
+        if (draggingShelfId == null) return
+        shelfDragFingerRoot = shelfDragStartRoot + total
+        shelfDragMoved = true
+        updateShelfDragTarget()
+    }
+    fun endShelfDrag() {
+        val shelfId = draggingShelfId ?: return
+        val moved = shelfDragMoved
+        val targetKey = shelfDragTargetKey
+        val source = sections.firstOrNull { it.shelf?.id == shelfId }?.shelf
+        val targetSection = sections.firstOrNull { it.key == targetKey }
+        val targetId = targetSection?.shelf?.id
+        val targetRect = targetSection?.let { headerBounds[it.key] }
+        val placeAfter = targetRect?.let { shelfDragFingerRoot.y > it.center.y } ?: false
+        resetShelfDrag()
+        if (!moved) {
+            source?.let(onShelfLongPress)
+        } else if (targetSection != null && targetId != shelfId) {
+            onMoveShelf(shelfId, targetId, placeAfter)
+        }
     }
     val headerDisplacementByKey: Map<String, Offset> = run {
         if (draggingShelfId == null || shelfDragTargetKey == null) {
@@ -555,174 +586,21 @@ internal fun ShelfLibraryPage(
         }
         result
     }
-    fun resetManualDrag() {
-        draggingBookId = null
-        dragSourceSectionKey = null
-        dragSourceIndex = -1
-        dragStartRoot = Offset.Zero
-        dragFingerRoot = Offset.Zero
-        dragGrabOffset = Offset.Zero
-        dragMoved = false
-        targetSectionKey = null
-        targetBookId = null
-        targetShelfId = null
-        targetIndex = 0
-        targetPlaceAfter = false
+    val effectiveCollapsedShelfIds = remember(collapsedShelfIds, draggingShelfId, sections) {
+        if (draggingShelfId != null) sections.mapTo(mutableSetOf()) { it.key } else collapsedShelfIds
     }
-    fun resetShelfDrag() {
-        draggingShelfId = null
-        shelfDragStartRoot = Offset.Zero
-        shelfDragFingerRoot = Offset.Zero
-        shelfDragMoved = false
-        shelfDragTargetKey = null
-    }
-
-    fun startShelfDrag(shelfId: String, fingerRoot: Offset) {
-        draggingShelfId = shelfId
-        shelfDragStartRoot = fingerRoot
-        shelfDragFingerRoot = fingerRoot
-        shelfDragMoved = false
-        shelfDragTargetKey = null
-    }
-
-    fun updateShelfDragTarget() {
-        val finger = shelfDragFingerRoot
-        val target = sections.firstOrNull { section ->
-            section.shelf?.id != draggingShelfId &&
-                headerBounds[section.key]?.contains(finger) == true
-        }
-        shelfDragTargetKey = target?.key
-    }
-
-    fun moveShelfDrag(total: Offset) {
-        if (draggingShelfId == null) return
-        shelfDragFingerRoot = shelfDragStartRoot + total
-        shelfDragMoved = true
-        updateShelfDragTarget()
-    }
-
-    fun endShelfDrag() {
-        val shelfId = draggingShelfId ?: return
-        val moved = shelfDragMoved
-        val targetKey = shelfDragTargetKey
-        val source = sections.firstOrNull { it.shelf?.id == shelfId }?.shelf
-        val targetSection = sections.firstOrNull { it.key == targetKey }
-        val targetId = targetSection?.shelf?.id
-        val targetRect = targetSection?.let { headerBounds[it.key] }
-        val placeAfter = targetRect?.let { shelfDragFingerRoot.y > it.center.y } ?: false
-        resetShelfDrag()
-        if (!moved) {
-            source?.let(onShelfLongPress)
-        } else if (targetSection != null && targetId != shelfId) {
-            // 未分类是固定尾组：拖到它上面等于把书架移到所有书架之后。
-            onMoveShelf(shelfId, targetId, placeAfter)
+    val indexEntries = remember(sections, effectiveCollapsedShelfIds) {
+        var cursor = 0
+        sections.map { section ->
+            val headerIndex = cursor
+            cursor += 1
+            if (section.key !in effectiveCollapsedShelfIds) cursor += 1
+            headerIndex to section
         }
     }
-
-    fun updateManualTarget() {
-        if (draggingBookId == null) return
-        val finger = dragFingerRoot
-        val header = sections.firstOrNull { headerBounds[it.key]?.contains(finger) == true }
-        if (header != null) {
-            targetSectionKey = header.key
-            targetBookId = header.books.lastOrNull()?.id
-            targetShelfId = header.shelf?.id
-            targetIndex = header.books.size
-            targetPlaceAfter = true
-            return
-        }
-        var bestSection: ShelfLibrarySection? = null
-        var bestBook: ReaderBook? = null
-        var bestRect: Rect? = null
-        var bestDistance = Float.MAX_VALUE
-        sections.forEach sectionLoop@ { section ->
-            if (section.key in collapsedShelfIds) return@sectionLoop
-            section.books.forEach bookLoop@ { book ->
-                if (book.id == draggingBookId) return@bookLoop
-                val rect = bookBounds[book.id] ?: return@bookLoop
-                val distance = (rect.center - finger).getDistanceSquared()
-                if (distance < bestDistance) {
-                    bestDistance = distance
-                    bestSection = section
-                    bestBook = book
-                    bestRect = rect
-                }
-            }
-        }
-        val section = bestSection
-        val book = bestBook
-        val rect = bestRect
-        if (section == null || book == null || rect == null) {
-            targetSectionKey = null
-            targetBookId = null
-            targetShelfId = null
-            targetIndex = 0
-            targetPlaceAfter = false
-            return
-        }
-        targetSectionKey = section.key
-        targetBookId = book.id
-        targetShelfId = section.shelf?.id
-        targetIndex = section.books.indexOfFirst { it.id == book.id }
-        val sourceIndex = if (section.key == dragSourceSectionKey) {
-            section.books.indexOfFirst { it.id == draggingBookId }
-        } else {
-            -1
-        }
-        targetPlaceAfter = if (sourceIndex >= 0) {
-            targetIndex > sourceIndex
-        } else {
-            when {
-                finger.y > rect.center.y -> true
-                finger.y < rect.center.y -> false
-                else -> finger.x > rect.center.x
-            }
-        }
-    }
-    fun startManualDragAtRoot(bookId: String, fingerRoot: Offset) {
-        // 长按后的抬手不能被卡片的 onClick 当成普通点击（否则会直接打开书）。
-        suppressBookClickId = bookId
-        val sourceSection = sections.firstOrNull { section ->
-            section.books.any { it.id == bookId }
-        }
-        draggingBookId = bookId
-        dragSourceSectionKey = sourceSection?.key
-        dragSourceIndex = sourceSection?.books?.indexOfFirst { it.id == bookId } ?: -1
-        dragStartRoot = fingerRoot
-        dragFingerRoot = fingerRoot
-        dragGrabOffset = fingerRoot - (bookBounds[bookId]?.topLeft ?: fingerRoot)
-        dragMoved = false
-        targetSectionKey = null
-        targetBookId = null
-        targetShelfId = null
-        targetIndex = 0
-        targetPlaceAfter = false
-        updateManualTarget()
-    }
-    fun moveManualDrag(total: Offset) {
-        if (draggingBookId == null) return
-        dragFingerRoot = dragStartRoot + total
-        dragMoved = true
-        updateManualTarget()
-    }
-    fun endManualDrag() {
-        val id = draggingBookId ?: return
-        val moved = dragMoved
-        val sectionKey = dragSourceSectionKey
-        val targetSection = targetSectionKey
-        val targetBook = targetBookId
-        val targetShelf = targetShelfId
-        val placeAfter = targetPlaceAfter
-        val sourceShelf = sections.firstOrNull { it.key == sectionKey }?.shelf?.id
-        resetManualDrag()
-        if (!moved) {
-            books.firstOrNull { it.id == id }?.let(onRenameBook)
-            return
-        }
-        if (targetSection == null) return
-        if (targetBook != null || targetShelf != sourceShelf) {
-            onMoveBookInManualOrder(id, targetShelf, targetBook, placeAfter)
-        }
+    val firstVisibleIndex by remember { derivedStateOf { listState.firstVisibleItemIndex } }
+    val activeIndexKey = remember(firstVisibleIndex, indexEntries) {
+        indexEntries.lastOrNull { it.first <= firstVisibleIndex }?.second?.key
     }
     val guardedOpenBook: (ReaderBook) -> Unit = { book ->
         if (suppressBookClickId == book.id) {
@@ -760,24 +638,6 @@ internal fun ShelfLibraryPage(
             }
             delay(16)
         }
-    }
-    // 拖动书架条时先把所有书架收起：只剩标题行，目标更容易对准，
-    // 也避免长列表在拖动过程中不断改变命中区域。
-    val effectiveCollapsedShelfIds = remember(collapsedShelfIds, draggingShelfId, sections) {
-        if (draggingShelfId != null) sections.mapTo(mutableSetOf()) { it.key } else collapsedShelfIds
-    }
-    val indexEntries = remember(sections, effectiveCollapsedShelfIds) {
-        var cursor = 0
-        sections.map { section ->
-            val headerIndex = cursor
-            cursor += 1
-            if (section.key !in effectiveCollapsedShelfIds) cursor += 1
-            headerIndex to section
-        }
-    }
-    val firstVisibleIndex by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-    val activeIndexKey = remember(firstVisibleIndex, indexEntries) {
-        indexEntries.lastOrNull { it.first <= firstVisibleIndex }?.second?.key
     }
 
     Box(
@@ -995,8 +855,11 @@ internal fun ShelfLibraryPage(
             val bounds = pageBounds!!
             val draggedBounds = bookBounds[draggingBookId]
             val widthDp = draggedBounds?.width?.let { with(density) { it.toDp() } } ?: 120.dp
-            val x = dragFingerRoot.x - bounds.left - dragGrabOffset.x
-            val y = dragFingerRoot.y - bounds.top - dragGrabOffset.y
+            val translation = draggedBounds
+                ?.let { manualReorder.translationFor(draggingBookId, it) }
+                ?: Offset.Zero
+            val x = (draggedBounds?.topLeft?.x ?: bounds.left) - bounds.left + translation.x
+            val y = (draggedBounds?.topLeft?.y ?: bounds.top) - bounds.top + translation.y
             ShelfDragPreview(
                 book = draggedBook,
                 coverAspect = coverAspect,
