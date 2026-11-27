@@ -921,63 +921,32 @@ private fun ShelfDragPreview(
     playbackPercent: Int,
     modifier: Modifier = Modifier
 ) {
-    val displayCover = book.displayCoverFor(coverAspect)
     Surface(
         modifier = modifier.width(width),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         shadowElevation = 10.dp
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(
-                        if (coverAspect == HomeCoverAspect.BOOK) {
-                            ReaderBookCoverAspectRatio
-                        } else {
-                            1f
-                        }
-                    )
-                    .clip(RoundedCornerShape(12.dp))
-            ) {
-                ShelfCoverImage(
-                    book = book,
-                    displayCover = displayCover,
-                    coverAspect = coverAspect,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "$playbackPercent%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LinearProgressIndicator(
-                    progress = { (playbackPercent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(3.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                )
-            }
-            Text(
-                text = book.title,
-                style = MaterialTheme.typography.titleSmall,
-                minLines = 2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        // 直接复用真实卡片，保证浮层宽度、封面、进度条和标题与卡片完全一致。
+        ShelfBookCard(
+            book = book,
+            cardWidth = width,
+            selected = false,
+            isSelectionMode = false,
+            playbackPercent = playbackPercent,
+            coverAspect = coverAspect,
+            coverFocusEditMode = false,
+            manualSortEnabled = false,
+            isDragging = false,
+            isDropTarget = false,
+            displacement = Offset.Zero,
+            onBookBounds = {},
+            onToggleCoverFocus = {},
+            onAdjustCover = {},
+            onToggleBookSelection = {},
+            onOpenBook = {},
+            onRenameBook = {},
+        )
     }
 }
 
