@@ -4317,6 +4317,11 @@ private fun ReaderSyncScreen() {
                     readerBooks.firstOrNull { it.id == bookId }?.let(::requestRenameBook)
                 }
                 manualReorder.onDrop = { bookId, _, targetBookId, placeAfter ->
+                    logDebug("ManualReorder") {
+                        "homeDrop book=$bookId target=$targetBookId after=$placeAfter " +
+                            "from=${readerBooks.indexOfFirst { it.id == bookId }} " +
+                            "targetIndex=${readerBooks.indexOfFirst { it.id == targetBookId }}"
+                    }
                     if (targetBookId != null && targetBookId != bookId) {
                         val list = readerBooks.toMutableList()
                         val from = list.indexOfFirst { it.id == bookId }
@@ -4330,6 +4335,9 @@ private fun ReaderSyncScreen() {
                                 moving,
                             )
                             readerBooks = list
+                            logDebug("ManualReorder") {
+                                "homeDrop order=" + readerBooks.joinToString(",") { it.id.take(8) }
+                            }
                             persistImportState()
                         }
                     }
