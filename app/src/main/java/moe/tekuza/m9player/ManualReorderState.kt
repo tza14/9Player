@@ -237,7 +237,13 @@ internal class ManualReorderState {
                 result[items[index].id] = if (next != null) {
                     next.topLeft - current.topLeft
                 } else {
-                    Offset(0f, current.height + itemGapPx)
+                    // 网格最后一个槽位没有“下一张卡”可对齐。直接在原列向下
+                    // 会让右列卡片竖着掉；下一槽位应是下一行左列。
+                    val firstLeft = items.firstOrNull()?.bounds?.left ?: current.left
+                    Offset(
+                        x = firstLeft - current.left,
+                        y = current.height + itemGapPx,
+                    )
                 }
             } else {
                 val previous = items[index - 1].bounds
