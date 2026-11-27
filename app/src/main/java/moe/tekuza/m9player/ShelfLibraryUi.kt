@@ -461,9 +461,7 @@ internal fun ShelfLibraryPage(
         }
     }
     val draggingBookId = manualReorder.draggingId
-    // 和主页一致：拖动期间卡片保持固定槽位，只让浮层跟手；
-    // 松手后再提交新顺序，避免目标反复切换时整段卡片来回推。
-    val displacementByBook: Map<String, Offset> = emptyMap()
+    val displacementByBook = manualReorder.displacement
     val targetSectionKey = manualReorder.targetSectionKey
     val targetBookId = manualReorder.targetId
     val targetPlaceAfter = manualReorder.targetPlaceAfter
