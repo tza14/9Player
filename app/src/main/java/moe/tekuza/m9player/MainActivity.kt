@@ -128,6 +128,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -4546,20 +4547,17 @@ private fun ReaderSyncScreen() {
                 }
 
                 fun Modifier.dragVisual(bookId: String): Modifier {
-                    return if (draggingBookId == bookId) {
-                        this.offset {
-                            // 布局阶段实时跟手（内容坐标系）：拖影平移 = 手指当前内容位置
-                            // - 本卡内容槽位原点 - 抓取点。滚动/自动滚动下内容坐标恒定，
-                            // 无窗口坐标裁剪/退化问题，也不会与心跳差频抽搐。
-                            val origin = shelfCardBounds[bookId]?.topLeft ?: Offset.Zero
-                            val finger = currentFingerContent()
-                            IntOffset(
-                                (finger.x - origin.x - dragPressStart.x).roundToInt(),
-                                (finger.y - origin.y - dragPressStart.y).roundToInt()
-                            )
-                        }.alpha(0.92f)
-                    } else {
-                        this
+                    if (draggingBookId != bookId) return this
+                    // 在组合阶段读取状态，交给 graphicsLayer 做绘制阶段平移；
+                    // 不在 layer lambda 里读 Compose 状态，避免不触发重绘。
+                    val origin = shelfCardBounds[bookId]?.topLeft ?: Offset.Zero
+                    val finger = currentFingerContent()
+                    val translationX = finger.x - origin.x - dragPressStart.x
+                    val translationY = finger.y - origin.y - dragPressStart.y
+                    return this.graphicsLayer {
+                        this.translationX = translationX
+                        this.translationY = translationY
+                        alpha = 0.92f
                     }
                 }
 
@@ -4581,10 +4579,10 @@ private fun ReaderSyncScreen() {
                                     openReaderBook(book, persist = true)
                                 }
                             },
-                            onLongClick = {
-                                if (!manualSortTrackEnabled) {
-                                    requestRenameBook(book)
-                                }
+                            onLongClick = if (manualSortTrackEnabled) {
+                                null
+                            } else {
+                                { requestRenameBook(book) }
                             }
                         )
                         .onGloballyPositioned {

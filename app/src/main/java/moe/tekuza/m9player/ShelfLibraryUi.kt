@@ -759,10 +759,13 @@ internal fun ShelfLibraryPage(
                         ?.key
                         ?: return@awaitEachGesture
                     awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                    startManualDragAtRoot(hitBookId, finger)
+                    // 和主页一致：长按本身不拿起卡片；先等手指真正移动超过
+                    // 阈值，才开始拖拽。这样长按原地松手只会重命名，不会出现
+                    // “一长按就浮起来”的观感。
+                    suppressBookClickId = hitBookId
                     var total = Offset.Zero
                     var activation = Offset.Zero
-                    var moved = false
+                    var dragging = false
                     val dragSlop = with(density) { 8.dp.toPx() }
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -776,21 +779,20 @@ internal fun ShelfLibraryPage(
                         val delta = change.positionChange()
                         if (delta != Offset.Zero) {
                             total += delta
-                            // 手指轻微抖动不算拖动，否则长按后原地松手也会
-                            // 命中最近槽位并悄悄改顺序。
-                            if (!moved) {
+                            if (!dragging) {
                                 activation += delta
                                 if (activation.getDistance() < dragSlop) {
                                     change.consume()
                                     continue
                                 }
-                                moved = true
+                                dragging = true
+                                startManualDragAtRoot(hitBookId, finger)
                             }
                             moveManualDrag(total)
                             change.consume()
                         }
                     }
-                    if (moved) {
+                    if (dragging) {
                         endManualDrag()
                     } else {
                         resetManualDrag()
