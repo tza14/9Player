@@ -186,7 +186,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import moe.tekuza.m9player.hoshi.features.dictionary.LookupPopupHtml
 import moe.tekuza.m9player.hoshi.features.dictionary.LookupPopupItem
@@ -6278,9 +6277,6 @@ internal fun BookCoverThumbnail(
 }
 
 private object BookCoverThumbnailCache {
-    // 首页会同时挂多张封面。无限并发解码会让 CPU/IO 在首帧和首次拖动时
-    // 被 Skia JPEG 解码占满，表现为 Choreographer skipped frames。
-    private val decodePermits = kotlinx.coroutines.sync.Semaphore(2)
     private val cache = object : LruCache<String, DecodedBookCover>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: DecodedBookCover): Int = value.bitmap.byteCount
     }
@@ -6304,20 +6300,18 @@ private object BookCoverThumbnailCache {
             } else {
                 ImageDecoder.createSource(context.contentResolver, uri)
             }
-            decodePermits.withPermit {
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    // 原始尺寸在解码回调里顺便拿到（info.size），
-                    // 无需再单独打开文件读一遍文件头
-                    originalWidth = info.size.width
-                    originalHeight = info.size.height
-                    val longest = maxOf(info.size.width, info.size.height).coerceAtLeast(1)
-                    val scale = minOf(1f, targetDimension.toFloat() / longest)
-                    decoder.setTargetSize(
-                        (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                        (info.size.height * scale).roundToInt().coerceAtLeast(1)
-                    )
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                // 原始尺寸在解码回调里顺便拿到（info.size），
+                // 无需再单独打开文件读一遍文件头
+                originalWidth = info.size.width
+                originalHeight = info.size.height
+                val longest = maxOf(info.size.width, info.size.height).coerceAtLeast(1)
+                val scale = minOf(1f, targetDimension.toFloat() / longest)
+                decoder.setTargetSize(
+                    (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                    (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                )
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
         } catch (error: Exception) {
             Log.e("BookCoverThumbnail", "decode failed uri=$uri target=$targetDimension", error)
