@@ -49,6 +49,7 @@ internal class ManualReorderState {
     private var startBounds: Rect? = null
     private var startSectionKey: String? = null
     private var startIndex = -1
+    private var targetAnchorCenter = Offset.Zero
 
     /**
      * 跨 section 拖动时，源 section 是否在视觉上补位。
@@ -69,6 +70,7 @@ internal class ManualReorderState {
         reorderLog { "begin id=$id finger=$fingerAtStart bounds=$bounds" }
         startSectionKey = null
         startIndex = -1
+        targetAnchorCenter = Offset.Zero
         moved = false
         targetSectionKey = null
         targetId = null
@@ -115,11 +117,17 @@ internal class ManualReorderState {
         val targetItems = items.filter { it.sectionKey == target.sectionKey }
         val targetIndex = targetItems.indexOfFirst { it.id == target.id }
         val sourceIndexInTargetSection = targetItems.indexOfFirst { it.id == id }
+        val targetChanged = targetSectionKey != target.sectionKey || targetId != target.id
+        if (targetChanged) {
+            // 目标卡片的实时 bounds 会被让位动画移动；用第一次命中时的
+            // 中心做 after 判断，避免 bounds 抖动导致 after 每秒翻转几十次。
+            targetAnchorCenter = target.bounds.center
+        }
         val rawPlaceAfter = if (sourceIndexInTargetSection >= 0) {
             targetIndex > sourceIndexInTargetSection
         } else {
-            targetPoint.y > target.bounds.center.y ||
-                (targetPoint.y == target.bounds.center.y && targetPoint.x > target.bounds.center.x)
+            targetPoint.y > targetAnchorCenter.y ||
+                (targetPoint.y == targetAnchorCenter.y && targetPoint.x > targetAnchorCenter.x)
         }
         val nextPlaceAfter = rawPlaceAfter
         // 目标槽位没变时不要每帧重新生成 displacement Map：
@@ -182,6 +190,7 @@ internal class ManualReorderState {
         startBounds = null
         startSectionKey = null
         startIndex = -1
+        targetAnchorCenter = Offset.Zero
         moved = false
         targetSectionKey = null
         targetId = null
