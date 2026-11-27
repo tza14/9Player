@@ -1496,18 +1496,23 @@ private fun ReaderSyncScreen() {
         persistShelves(next)
     }
 
-    fun moveShelfInManualOrder(shelfId: String, targetShelfId: String, placeAfter: Boolean) {
+    fun moveShelfInManualOrder(shelfId: String, targetShelfId: String?, placeAfter: Boolean) {
         if (shelfId == targetShelfId) return
         val fromIndex = shelves.indexOfFirst { it.id == shelfId }
-        if (fromIndex < 0 || shelves.none { it.id == targetShelfId }) return
+        if (fromIndex < 0) return
         val next = shelves.toMutableList()
         val moving = next.removeAt(fromIndex)
-        val targetIndex = next.indexOfFirst { it.id == targetShelfId }
-        if (targetIndex < 0) return
-        next.add(
-            (targetIndex + if (placeAfter) 1 else 0).coerceIn(0, next.size),
-            moving,
-        )
+        if (targetShelfId == null) {
+            // 未分类固定在所有书架之后；拖到它上面就是移到书架列表末尾。
+            next.add(moving)
+        } else {
+            val targetIndex = next.indexOfFirst { it.id == targetShelfId }
+            if (targetIndex < 0) return
+            next.add(
+                (targetIndex + if (placeAfter) 1 else 0).coerceIn(0, next.size),
+                moving,
+            )
+        }
         persistShelves(next)
     }
 
