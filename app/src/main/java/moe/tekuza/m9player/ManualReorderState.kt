@@ -9,6 +9,14 @@ import androidx.compose.ui.geometry.Rect
 private const val MANUAL_REORDER_LOG_TAG = "ManualReorder"
 
 /**
+ * 状态机也会在 JVM 单测里运行；android.util.Log 在单测里没有实现，
+ * 所以诊断日志失败时不能影响拖动逻辑。
+ */
+private inline fun reorderLog(message: () -> String) {
+    runCatching { logDebug(MANUAL_REORDER_LOG_TAG, message) }
+}
+
+/**
  * 主页和书架库共用的手动排序状态机。
  *
  * 只负责“手指、槽位、目标、让位、落位”这些与布局无关的逻辑；
@@ -51,7 +59,7 @@ internal class ManualReorderState {
         finger = fingerAtStart
         grabOffset = fingerAtStart - bounds.topLeft
         startBounds = bounds
-        logDebug(MANUAL_REORDER_LOG_TAG) { "begin id=$id finger=$fingerAtStart bounds=$bounds" }
+        reorderLog { "begin id=$id finger=$fingerAtStart bounds=$bounds" }
         startSectionKey = null
         startIndex = -1
         moved = false
@@ -118,7 +126,7 @@ internal class ManualReorderState {
         targetSectionKey = target.sectionKey
         targetId = target.id
         targetPlaceAfter = nextPlaceAfter
-        logDebug(MANUAL_REORDER_LOG_TAG) {
+        reorderLog {
             "target id=$id section=${target.sectionKey} target=${target.id} after=$nextPlaceAfter"
         }
         displacement = buildDisplacement(
@@ -139,7 +147,7 @@ internal class ManualReorderState {
         val target = targetId
         val after = targetPlaceAfter
         val wasMoved = moved
-        logDebug(MANUAL_REORDER_LOG_TAG) {
+        reorderLog {
             "end id=$id moved=$wasMoved section=$sectionKey target=$target after=$after"
         }
         reset()
