@@ -1,6 +1,7 @@
 package moe.tekuza.m9player
 
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -751,6 +752,23 @@ internal fun ShelfLibraryPage(
                 }
                 if (section.key !in effectiveCollapsedShelfIds) {
                     item(key = "shelf-books-${section.key}") {
+                        // 让位是 offset，不会改变 section 测量高度；把向下
+                        // 让出的空间补成 section 的额外底部高度，避免卡片
+                        // 画到下一段上面。
+                        val sectionBookIds = section.books.mapTo(mutableSetOf()) { it.id }
+                        val extraBottomPx = displacementByBook.entries
+                            .filter { it.key in sectionBookIds }
+                            .maxOfOrNull { it.value.y.coerceAtLeast(0f) }
+                            ?: 0f
+                        val animatedExtraBottom by animateDpAsState(
+                            targetValue = with(density) { extraBottomPx.toDp() },
+                            animationSpec = spring(
+                                stiffness = Spring.StiffnessMediumLow,
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                            ),
+                            label = "shelf-section-extra-bottom-${section.key}",
+                        )
+                        Box(Modifier.padding(bottom = animatedExtraBottom)) {
                         if (view == HomeLibraryView.BOOKSHELF) {
                             ShelfBookGrid(
                                 books = section.books,
@@ -789,6 +807,7 @@ internal fun ShelfLibraryPage(
                                 onOpenBook = guardedOpenBook,
                                 onRenameBook = onRenameBook
                             )
+                        }
                         }
                     }
                 }
