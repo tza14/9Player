@@ -476,7 +476,11 @@ internal fun ShelfLibraryPage(
     val headerBounds = remember { mutableStateMapOf<String, Rect>() }
     var pageBounds by remember { mutableStateOf<Rect?>(null) }
     var listViewportBounds by remember { mutableStateOf<Rect?>(null) }
-    val draggedBook = books.firstOrNull { it.id == draggingBookId }
+    // 拖动浮层不能依赖“当前还在 bookBounds 里的这一帧”：自动滚动把源卡片
+    // 移出 LazyColumn 后 bounds 可能暂时缺失，浮层会跳到左上角或消失。
+    var dragPreviewStartBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragPreviewBook by remember { mutableStateOf<ReaderBook?>(null) }
+    val draggedBook = books.firstOrNull { it.id == draggingBookId } ?: dragPreviewBook
 
     fun reorderItems(): List<ReorderItem> = sections.flatMap { section ->
         section.books.mapNotNull { book ->
@@ -498,6 +502,8 @@ internal fun ShelfLibraryPage(
         suppressBookClickId = bookId
         val bounds = bookBounds[bookId] ?: return
         dragStartRoot = fingerRoot
+        dragPreviewStartBounds = bounds
+        dragPreviewBook = books.firstOrNull { it.id == bookId }
         manualReorder.begin(bookId, fingerRoot, bounds)
     }
     fun moveManualDrag(total: Offset) {
@@ -511,10 +517,14 @@ internal fun ShelfLibraryPage(
     fun endManualDrag() {
         manualReorder.end()
         dragStartRoot = Offset.Zero
+        dragPreviewStartBounds = null
+        dragPreviewBook = null
     }
     fun resetManualDrag() {
         manualReorder.cancel()
         dragStartRoot = Offset.Zero
+        dragPreviewStartBounds = null
+        dragPreviewBook = null
     }
 
     fun resetShelfDrag() {
@@ -872,14 +882,19 @@ internal fun ShelfLibraryPage(
             )
         }
         if (draggingBookId != null && draggedBook != null && pageBounds != null) {
-            val bounds = pageBounds!!
-            val draggedBounds = bookBounds[draggingBookId]
-            val widthDp = draggedBounds?.width?.let { with(density) { it.toDp() } } ?: 120.dp
+            val page = pageBounds!!
+            val draggedBounds = bookBounds[draggingBookId] ?: dragPreviewStartBounds
+            val widthPx = draggedBounds?.width ?: with(density) { 120.dp.toPx() }
+            val heightPx = draggedBounds?.height ?: 0f
+            val widthDp = with(density) { widthPx.toDp() }
             val translation = draggedBounds
                 ?.let { manualReorder.translationFor(draggingBookId, it) }
                 ?: Offset.Zero
-            val x = (draggedBounds?.topLeft?.x ?: bounds.left) - bounds.left + translation.x
-            val y = (draggedBounds?.topLeft?.y ?: bounds.top) - bounds.top + translation.y
+            val rawX = (draggedBounds?.topLeft?.x ?: page.left) - page.left + translation.x
+            val rawY = (draggedBounds?.topLeft?.y ?: page.top) - page.top + translation.y
+            // 浮层不能跑出书架视口；否则会飘到标题栏/底栏外。
+            val x = rawX.coerceIn(0f, (page.width - widthPx).coerceAtLeast(0f))
+            val y = rawY.coerceIn(0f, (page.height - heightPx).coerceAtLeast(0f))
             ShelfDragPreview(
                 book = draggedBook,
                 coverAspect = coverAspect,
