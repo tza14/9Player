@@ -445,7 +445,7 @@ internal fun ShelfLibraryPage(
         !isSelectionMode &&
         !coverFocusEditMode
     val density = LocalDensity.current
-    val manualReorder = remember { ManualReorderState().apply { closeSourceGap = false } }
+    val manualReorder = remember { ManualReorderState() }
     manualReorder.onRename = { bookId ->
         books.firstOrNull { it.id == bookId }?.let(onRenameBook)
     }
