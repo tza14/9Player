@@ -464,7 +464,6 @@ internal fun ShelfLibraryPage(
     val targetSectionKey = manualReorder.targetSectionKey
     val targetBookId = manualReorder.targetId
     val targetPlaceAfter = manualReorder.targetPlaceAfter
-    val dragFingerRoot = manualReorder.finger
     var dragStartRoot by remember { mutableStateOf(Offset.Zero) }
     var draggingShelfId by remember { mutableStateOf<String?>(null) }
     var shelfDragStartRoot by remember { mutableStateOf(Offset.Zero) }
@@ -616,9 +615,11 @@ internal fun ShelfLibraryPage(
         }
     }
     LaunchedEffect(draggingBookId) {
-        while (draggingBookId != null) {
+        while (manualReorder.draggingId != null) {
             val viewport = listViewportBounds
-            val finger = dragFingerRoot
+            // 必须每帧从状态机读当前手指位置；直接的 dragFingerRoot 是
+            // composition 捕获值，effect 不重启的话会永远停在拖起时的位置。
+            val finger = manualReorder.finger
             if (viewport != null) {
                 val edge = with(density) { 72.dp.toPx() }
                 val maxStep = with(density) { 26.dp.toPx() }
