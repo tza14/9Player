@@ -4343,7 +4343,9 @@ private fun ReaderSyncScreen() {
                     }
                 }
                 val draggingBookId = manualReorder.draggingId
-                val dragDisplacementMap = manualReorder.displacement
+                // 主页拖动期间保持卡片槽位固定，只移动被拖浮层；松手后再重排。
+                // 这样目标在边界切换时不会把中间卡片来回推。
+                val dragDisplacementMap: Map<String, Offset> = emptyMap()
                 var suppressHomeClickId by remember { mutableStateOf<String?>(null) }
                 LaunchedEffect(suppressHomeClickId, draggingBookId) {
                     if (suppressHomeClickId != null && draggingBookId == null) {
