@@ -766,9 +766,21 @@ internal fun ShelfLibraryPage(
                         // 让出的空间补成 section 的额外底部高度，避免卡片
                         // 画到下一段上面。
                         val sectionBookIds = section.books.mapTo(mutableSetOf()) { it.id }
-                        val extraBottomPx = displacementByBook.entries
-                            .filter { it.key in sectionBookIds }
-                            .maxOfOrNull { it.value.y.coerceAtLeast(0f) }
+                        // 最后一行已满时追加：不生成下一行虚拟槽位，也不撑高
+                        // section；右侧蓝条表示追加到末尾。
+                        val appendAtEnd = view == HomeLibraryView.BOOKSHELF &&
+                            draggingBookId != null &&
+                            section.books.size >= 2 &&
+                            section.books.size % 2 == 0 &&
+                            targetBookId == section.books.last().id &&
+                            targetPlaceAfter
+                        val effectiveDisplacement = if (appendAtEnd) {
+                            emptyMap()
+                        } else {
+                            displacementByBook.filterKeys { it in sectionBookIds }
+                        }
+                        val extraBottomPx = effectiveDisplacement.values
+                            .maxOfOrNull { it.y.coerceAtLeast(0f) }
                             ?: 0f
                         val animatedExtraBottom by animateDpAsState(
                             targetValue = with(density) { extraBottomPx.toDp() },
@@ -778,7 +790,12 @@ internal fun ShelfLibraryPage(
                             ),
                             label = "shelf-section-extra-bottom-${section.key}",
                         )
+                        val lastCardHeight = section.books.lastOrNull()
+                            ?.let { bookBounds[it.id]?.height }
+                            ?.let { with(density) { it.toDp() } }
+                            ?: 80.dp
                         Box(Modifier.padding(bottom = animatedExtraBottom)) {
+                            Box(Modifier.fillMaxWidth()) {
                         if (view == HomeLibraryView.BOOKSHELF) {
                             ShelfBookGrid(
                                 books = section.books,
@@ -790,7 +807,7 @@ internal fun ShelfLibraryPage(
                                 manualSortEnabled = manualSortEnabled,
                                 draggingBookId = draggingBookId,
                                 dropTargetBookId = targetBookId,
-                                displacementByBook = displacementByBook,
+                                displacementByBook = effectiveDisplacement,
                                 onBookBounds = { id, bounds -> bookBounds[id] = bounds },
                                 onToggleCoverFocus = onToggleCoverFocus,
                                 onAdjustCover = onAdjustCover,
@@ -809,7 +826,7 @@ internal fun ShelfLibraryPage(
                                 manualSortEnabled = manualSortEnabled,
                                 draggingBookId = draggingBookId,
                                 dropTargetBookId = targetBookId,
-                                displacementByBook = displacementByBook,
+                                displacementByBook = effectiveDisplacement,
                                 onBookBounds = { id, bounds -> bookBounds[id] = bounds },
                                 onToggleCoverFocus = onToggleCoverFocus,
                                 onAdjustCover = onAdjustCover,
@@ -818,6 +835,18 @@ internal fun ShelfLibraryPage(
                                 onRenameBook = onRenameBook
                             )
                         }
+                                if (appendAtEnd) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 2.dp)
+                                            .width(4.dp)
+                                            .height(lastCardHeight)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
