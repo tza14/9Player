@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 
+private const val MANUAL_REORDER_LOG_TAG = "ManualReorder"
+
 /**
  * 主页和书架库共用的手动排序状态机。
  *
@@ -49,6 +51,7 @@ internal class ManualReorderState {
         finger = fingerAtStart
         grabOffset = fingerAtStart - bounds.topLeft
         startBounds = bounds
+        logDebug(MANUAL_REORDER_LOG_TAG) { "begin id=$id finger=$fingerAtStart bounds=$bounds" }
         startSectionKey = null
         startIndex = -1
         moved = false
@@ -115,6 +118,9 @@ internal class ManualReorderState {
         targetSectionKey = target.sectionKey
         targetId = target.id
         targetPlaceAfter = nextPlaceAfter
+        logDebug(MANUAL_REORDER_LOG_TAG) {
+            "target id=$id section=${target.sectionKey} target=${target.id} after=$nextPlaceAfter"
+        }
         displacement = buildDisplacement(
             items = items,
             sourceId = id,
@@ -133,6 +139,9 @@ internal class ManualReorderState {
         val target = targetId
         val after = targetPlaceAfter
         val wasMoved = moved
+        logDebug(MANUAL_REORDER_LOG_TAG) {
+            "end id=$id moved=$wasMoved section=$sectionKey target=$target after=$after"
+        }
         reset()
         if (!wasMoved) {
             onRename(id)
