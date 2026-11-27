@@ -56,7 +56,12 @@ internal class ManualReorderState {
         displacement = emptyMap()
     }
 
-    fun update(fingerAt: Offset, items: List<ReorderItem>, itemGapPx: Float) {
+    fun update(
+        fingerAt: Offset,
+        items: List<ReorderItem>,
+        itemGapPx: Float,
+        targetPoint: Offset = fingerAt,
+    ) {
         val id = draggingId ?: return
         finger = fingerAt
         moved = true
@@ -74,7 +79,7 @@ internal class ManualReorderState {
         val target = items
             .asSequence()
             .filter { it.id != id }
-            .minByOrNull { (it.bounds.center - finger).getDistanceSquared() }
+            .minByOrNull { (it.bounds.center - targetPoint).getDistanceSquared() }
             ?: run {
                 targetSectionKey = null
                 targetId = null
@@ -90,8 +95,8 @@ internal class ManualReorderState {
         targetPlaceAfter = if (sourceIndexInTargetSection >= 0) {
             targetIndex > sourceIndexInTargetSection
         } else {
-            finger.y > target.bounds.center.y ||
-                (finger.y == target.bounds.center.y && finger.x > target.bounds.center.x)
+            targetPoint.y > target.bounds.center.y ||
+                (targetPoint.y == target.bounds.center.y && targetPoint.x > target.bounds.center.x)
         }
         displacement = buildDisplacement(
             items = items,
@@ -125,6 +130,10 @@ internal class ManualReorderState {
         if (draggingId != id) return Offset.Zero
         return finger - bounds.topLeft - grabOffset
     }
+
+    /** 卡片中心在手指拖动时的位置；主页用它命中槽位，书架库直接用手指。 */
+    fun dragCenter(fingerAt: Offset, bounds: Rect): Offset =
+        fingerAt + bounds.center - (bounds.topLeft + grabOffset)
 
     private fun reset() {
         draggingId = null
