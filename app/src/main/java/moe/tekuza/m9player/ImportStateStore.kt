@@ -63,7 +63,7 @@ internal data class PersistedImports(
     val homeLibrarySort: String = "RECENT",
     /** 书架库自己的显示设置，和主页分开存。 */
     val shelfLibraryView: String = "BOOKSHELF",
-    val shelfLibraryCoverAspect: String = "BOOK",
+    val shelfLibraryCoverAspect: String = "SQUARE",
     val shelfLibrarySort: String = "RECENT",
     val dictionaries: List<PersistedDictionaryRef>,
     val shelves: List<BookShelf> = emptyList(),
@@ -244,7 +244,7 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
         homeCoverAspect = obj.optString("homeCoverAspect").trim().ifBlank { "SQUARE" },
         homeLibrarySort = obj.optString("homeLibrarySort").trim().ifBlank { "RECENT" },
         shelfLibraryView = obj.optString("shelfLibraryView").trim().ifBlank { "BOOKSHELF" },
-        shelfLibraryCoverAspect = obj.optString("shelfLibraryCoverAspect").trim().ifBlank { "BOOK" },
+        shelfLibraryCoverAspect = obj.optString("shelfLibraryCoverAspect").trim().ifBlank { "SQUARE" },
         shelfLibrarySort = obj.optString("shelfLibrarySort").trim().ifBlank { "RECENT" },
         dictionaries = dictionaries,
         shelves = shelves,

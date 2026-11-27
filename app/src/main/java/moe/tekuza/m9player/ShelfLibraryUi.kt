@@ -828,8 +828,10 @@ internal fun ShelfLibraryPage(
         }
         if (draggingBookId != null && draggedBook != null && pageBounds != null) {
             val bounds = pageBounds!!
-            val widthPx = with(density) { 120.dp.toPx() }
-            val heightOffsetPx = with(density) { 96.dp.toPx() }
+            val draggedBounds = bookBounds[draggingBookId]
+            val widthDp = draggedBounds?.width?.let { with(density) { it.toDp() } } ?: 120.dp
+            val widthPx = with(density) { widthDp.toPx() }
+            val heightOffsetPx = draggedBounds?.height ?: with(density) { 96.dp.toPx() }
             val x = (dragFingerRoot.x - bounds.left - widthPx / 2f)
                 .coerceIn(0f, (bounds.width - widthPx).coerceAtLeast(0f))
             val y = (dragFingerRoot.y - bounds.top - heightOffsetPx)
@@ -842,6 +844,7 @@ internal fun ShelfLibraryPage(
             ShelfDragPreview(
                 book = draggedBook,
                 coverAspect = coverAspect,
+                width = widthDp,
                 targetLabel = dropLabel,
                 modifier = Modifier
                     .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
@@ -852,15 +855,56 @@ internal fun ShelfLibraryPage(
 }
 
 @Composable
+private fun ShelfCoverImage(
+    book: ReaderBook,
+    displayCover: ReaderBookDisplayCover?,
+    coverAspect: HomeCoverAspect,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier) {
+        if (displayCover != null) {
+            val squareEbookCover =
+                coverAspect == HomeCoverAspect.SQUARE &&
+                    displayCover.source == ReaderBookCoverSource.EBOOK
+            BookCoverThumbnail(
+                coverUri = displayCover.uri,
+                modifier = if (squareEbookCover) {
+                    Modifier
+                        .width(maxWidth * ReaderBookCoverAspectRatio)
+                        .height(maxWidth)
+                        .align(Alignment.Center)
+                } else {
+                    Modifier.fillMaxSize()
+                },
+                coverFocus = book.coverFocus,
+                coverAdjustment = if (coverAspect == HomeCoverAspect.BOOK) {
+                    effectiveBookCoverAdjustment(book)
+                } else {
+                    null
+                },
+                useStartFocus = coverAspect == HomeCoverAspect.BOOK
+            )
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            ) {}
+        }
+    }
+}
+
+@Composable
 private fun ShelfDragPreview(
     book: ReaderBook,
     coverAspect: HomeCoverAspect,
+    width: androidx.compose.ui.unit.Dp,
     targetLabel: String?,
     modifier: Modifier = Modifier
 ) {
     val displayCover = book.displayCoverFor(coverAspect)
     Surface(
-        modifier = modifier.width(120.dp),
+        modifier = modifier.width(width),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         shadowElevation = 10.dp
@@ -881,24 +925,12 @@ private fun ShelfDragPreview(
                     )
                     .clip(RoundedCornerShape(8.dp))
             ) {
-                if (displayCover != null) {
-                    BookCoverThumbnail(
-                        coverUri = displayCover.uri,
-                        modifier = Modifier.fillMaxSize(),
-                        coverFocus = book.coverFocus,
-                        coverAdjustment = if (coverAspect == HomeCoverAspect.BOOK) {
-                            book.bookCoverAdjustment
-                        } else {
-                            null
-                        },
-                        useStartFocus = coverAspect == HomeCoverAspect.BOOK
-                    )
-                } else {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    ) {}
-                }
+                ShelfCoverImage(
+                    book = book,
+                    displayCover = displayCover,
+                    coverAspect = coverAspect,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             Text(
                 text = book.title,
@@ -1015,7 +1047,7 @@ private fun ShelfBookGrid(
             maxItemsInEachRow = 2
         ) {
             books.forEach { book ->
-                key(book.id) {
+                key(book.id, coverAspect) {
                     ShelfBookCard(
                         book = book,
                         cardWidth = cardWidth,
@@ -1127,25 +1159,12 @@ private fun ShelfBookCard(
                         }
                     )
             ) {
-                if (displayCover != null) {
-                    BookCoverThumbnail(
-                        coverUri = displayCover.uri,
-                        modifier = Modifier.fillMaxSize(),
-                        coverFocus = book.coverFocus,
-                        coverAdjustment = if (coverAspect == HomeCoverAspect.BOOK) {
-                            book.bookCoverAdjustment
-                        } else {
-                            null
-                        },
-                        useStartFocus = coverAspect == HomeCoverAspect.BOOK
-                    )
-                } else {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    ) {}
-                }
+                ShelfCoverImage(
+                    book = book,
+                    displayCover = displayCover,
+                    coverAspect = coverAspect,
+                    modifier = Modifier.fillMaxSize()
+                )
                 if (canEditCoverFocus) {
                     Surface(
                         modifier = Modifier
@@ -1249,7 +1268,7 @@ private fun ShelfBookList(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         books.forEach { book ->
-            key(book.id) {
+            key(book.id, coverAspect) {
                 ShelfBookListRow(
                     book = book,
                     selected = book.id in selectedBookIds,
@@ -1364,25 +1383,12 @@ private fun ShelfBookListRow(
                         }
                     )
             ) {
-                if (displayCover != null) {
-                    BookCoverThumbnail(
-                        coverUri = displayCover.uri,
-                        modifier = Modifier.fillMaxSize(),
-                        coverFocus = book.coverFocus,
-                        coverAdjustment = if (coverAspect == HomeCoverAspect.BOOK) {
-                            book.bookCoverAdjustment
-                        } else {
-                            null
-                        },
-                        useStartFocus = coverAspect == HomeCoverAspect.BOOK
-                    )
-                } else {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    ) {}
-                }
+                ShelfCoverImage(
+                    book = book,
+                    displayCover = displayCover,
+                    coverAspect = coverAspect,
+                    modifier = Modifier.fillMaxSize()
+                )
                 if (canEditCoverFocus) {
                     Surface(
                         modifier = Modifier

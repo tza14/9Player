@@ -534,7 +534,7 @@ private fun normalizeBookCoverAdjustment(
     )
 }
 
-private fun effectiveBookCoverAdjustment(book: ReaderBook): BookCoverAdjustment {
+internal fun effectiveBookCoverAdjustment(book: ReaderBook): BookCoverAdjustment {
     return book.adjustmentFor(book.coverFocus) ?: defaultBookCoverAdjustmentForFocus(book.coverFocus)
 }
 
@@ -690,7 +690,7 @@ private fun ReaderSyncScreen() {
     var homeDisplayMenuExpanded by remember { mutableStateOf(false) }
     // 书架库的显示设置独立于主页。
     var shelfLibraryView by remember { mutableStateOf(HomeLibraryView.BOOKSHELF) }
-    var shelfLibraryCoverAspect by remember { mutableStateOf(HomeCoverAspect.BOOK) }
+    var shelfLibraryCoverAspect by remember { mutableStateOf(HomeCoverAspect.SQUARE) }
     var shelfLibrarySort by remember { mutableStateOf(HomeLibrarySort.RECENT) }
     var shelfLibraryCoverFocusEditMode by remember { mutableStateOf(false) }
     var shelfLibraryDisplayMenuExpanded by remember { mutableStateOf(false) }
@@ -1386,6 +1386,9 @@ private fun ReaderSyncScreen() {
         homeLibraryPage = page
         homeDisplayMenuExpanded = false
         shelfLibraryDisplayMenuExpanded = false
+        // 裁剪模式是页面级临时态，不能跟着用户切到另一页继续生效。
+        homeCoverFocusEditMode = false
+        shelfLibraryCoverFocusEditMode = false
         clearBookSelectionState()
         if (page == HomeLibraryPage.SHELF) {
             activeShelfId = null
@@ -1516,7 +1519,13 @@ private fun ReaderSyncScreen() {
         targetBookId: String?,
         placeAfter: Boolean
     ) {
-        val order = shelfLibraryOrder.toMutableList()
+        // 手动顺序第一次拖动时通常还是空列表（旧数据/新导入书）。
+        // 先把当前全部书补进顺序，再移动目标书；否则 targetBookId 不在
+        // order 里，remove/add 只会把书挪到末尾，视觉上完全不动。
+        val order = reconcileShelfLibraryOrder(
+            order = shelfLibraryOrder,
+            booksInHomeOrder = readerBooks.map { it.id },
+        ).toMutableList()
         if (bookId !in order) order.add(0, bookId)
         val from = order.indexOfFirst { it == bookId }
         if (from < 0) return
@@ -4201,6 +4210,9 @@ private fun ReaderSyncScreen() {
                                         onDismiss = { shelfLibraryDisplayMenuExpanded = false },
                                         onSortChange = { nextSort ->
                                             shelfLibrarySort = nextSort
+                                            if (nextSort == HomeLibrarySort.MANUAL) {
+                                                shelfLibraryCoverFocusEditMode = false
+                                            }
                                             persistShelfLibraryDisplaySettings(nextSort = nextSort)
                                         },
                                         onViewChange = { nextView ->
