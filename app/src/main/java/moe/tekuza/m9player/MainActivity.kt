@@ -4336,6 +4336,13 @@ private fun ReaderSyncScreen() {
                 }
                 val draggingBookId = manualReorder.draggingId
                 val dragDisplacementMap = manualReorder.displacement
+                var suppressHomeClickId by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(suppressHomeClickId, draggingBookId) {
+                    if (suppressHomeClickId != null && draggingBookId == null) {
+                        delay(300)
+                        suppressHomeClickId = null
+                    }
+                }
                 // 卡片实际槽位（内容坐标矩形，由 onGloballyPositioned 换算；随布局刷新）。
                 val shelfCardBounds = remember { mutableStateMapOf<String, Rect>() }
                 // 拖到视口边缘自动滚动：边缘检测带宽度（px）
@@ -4421,8 +4428,9 @@ private fun ReaderSyncScreen() {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                         ?: return@awaitEachGesture
-                                    awaitLongPressOrCancellation(down.id)
+                                    val longPress = awaitLongPressOrCancellation(down.id)
                                         ?: return@awaitEachGesture
+                                    suppressHomeClickId = bookId
                                     var startedDrag = false
                                     var slopAccum = Offset.Zero
                                     var lastPos = down.position
@@ -4446,9 +4454,11 @@ private fun ReaderSyncScreen() {
                                                     val bounds = shelfCardBounds[bookId]
                                                         ?: return@awaitEachGesture
                                                     startedDrag = true
+                                                    // 用长按点在卡片内的本地坐标换算内容坐标，
+                                                    // 不依赖主列观察器是否已经收到这一帧。
                                                     manualReorder.begin(
                                                         id = bookId,
-                                                        fingerAtStart = currentFingerContent(),
+                                                        fingerAtStart = bounds.topLeft + longPress.position,
                                                         bounds = bounds,
                                                     )
                                                 }
@@ -4497,7 +4507,9 @@ private fun ReaderSyncScreen() {
                         .zIndex(if (draggingBookId == book.id) 1f else 0f)
                         .combinedClickable(
                             onClick = {
-                                if (isBookSelectionMode) {
+                                if (suppressHomeClickId == book.id) {
+                                    suppressHomeClickId = null
+                                } else if (isBookSelectionMode) {
                                     toggleBookSelection(book.id)
                                 } else if (homeCoverFocusEditMode && homeCoverAspect == HomeCoverAspect.BOOK) {
                                     // Cover focus edit mode only reacts to cover taps.

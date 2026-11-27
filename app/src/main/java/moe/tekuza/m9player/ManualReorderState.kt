@@ -76,10 +76,9 @@ internal class ManualReorderState {
             startSectionKey = sourceItem.sectionKey
             startIndex = sourceItems.indexOfFirst { it.id == id }
         }
-        val target = items
-            .asSequence()
-            .filter { it.id != id }
-            .minByOrNull { (it.bounds.center - targetPoint).getDistanceSquared() }
+        val candidates = items.filter { it.id != id }
+        val target = candidates.firstOrNull { it.bounds.contains(targetPoint) }
+            ?: candidates.minByOrNull { (it.bounds.center - targetPoint).getDistanceSquared() }
             ?: run {
                 targetSectionKey = null
                 targetId = null
