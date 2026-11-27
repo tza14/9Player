@@ -226,7 +226,9 @@ internal fun ShelfLibraryHeaderEntry(
             enabled = enabled,
             active = active,
             onClick = onClick,
-            onLongClick = onLongClick
+            // 未进入书架库时，这个入口只是“进入书架库”的按钮；
+            // 长按新建书架只在书架库内部（active）生效。
+            onLongClick = if (active) onLongClick else ({})
         )
         ShelfMoveMenu(
             expanded = menuExpanded,
