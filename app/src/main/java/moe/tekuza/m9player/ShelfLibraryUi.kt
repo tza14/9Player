@@ -460,10 +460,7 @@ internal fun ShelfLibraryPage(
         }
     }
     val draggingBookId = manualReorder.draggingId
-    // 书架 section 的高度由内容决定，卡片 offset 无法撑高 section。
-    // 跨 section/行尾让位会把卡片推到下一段下面并互相重叠，所以书架库
-    // 拖书不做卡片让位，改用半透明浮层表达“正在拖动”。
-    val displacementByBook: Map<String, Offset> = emptyMap()
+    val displacementByBook = manualReorder.displacement
     val targetSectionKey = manualReorder.targetSectionKey
     val targetBookId = manualReorder.targetId
     val targetPlaceAfter = manualReorder.targetPlaceAfter
@@ -926,9 +923,7 @@ private fun ShelfDragPreview(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier
-            .width(width)
-            .alpha(0.88f),
+        modifier = modifier.width(width),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         shadowElevation = 10.dp
