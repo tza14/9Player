@@ -94,17 +94,27 @@ internal class ManualReorderState {
                 displacement = emptyMap()
                 return
             }
-        targetSectionKey = target.sectionKey
-        targetId = target.id
         val targetItems = items.filter { it.sectionKey == target.sectionKey }
         val targetIndex = targetItems.indexOfFirst { it.id == target.id }
         val sourceIndexInTargetSection = targetItems.indexOfFirst { it.id == id }
-        targetPlaceAfter = if (sourceIndexInTargetSection >= 0) {
+        val nextPlaceAfter = if (sourceIndexInTargetSection >= 0) {
             targetIndex > sourceIndexInTargetSection
         } else {
             targetPoint.y > target.bounds.center.y ||
                 (targetPoint.y == target.bounds.center.y && targetPoint.x > target.bounds.center.x)
         }
+        // 目标槽位没变时不要每帧重新生成 displacement Map：
+        // 每次赋值都会让整页卡片重组，首拖时尤其明显。
+        if (
+            targetSectionKey == target.sectionKey &&
+            targetId == target.id &&
+            targetPlaceAfter == nextPlaceAfter
+        ) {
+            return
+        }
+        targetSectionKey = target.sectionKey
+        targetId = target.id
+        targetPlaceAfter = nextPlaceAfter
         displacement = buildDisplacement(
             items = items,
             sourceId = id,
