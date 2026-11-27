@@ -48,6 +48,28 @@ class ManualReorderStateTest {
     }
 
     @Test
+    fun everyDisplacedCardMovesExactlyOneSlot() {
+        val grid = listOf(
+            ReorderItem("a", "", Rect(0f, 0f, 100f, 100f)),
+            ReorderItem("b", "", Rect(110f, 0f, 210f, 100f)),
+            ReorderItem("c", "", Rect(0f, 110f, 100f, 210f)),
+            ReorderItem("d", "", Rect(110f, 110f, 210f, 210f)),
+        )
+        val state = ManualReorderState()
+        state.begin("a", Offset(10f, 10f), grid[0].bounds)
+        state.update(Offset(160f, 160f), grid, 0f)
+
+        state.displacement.forEach { (id, delta) ->
+            val item = grid.first { it.id == id }
+            val from = grid.indexOfFirst { it.id == id }
+            val movedTopLeft = item.bounds.topLeft + delta
+            val to = grid.indexOfFirst { it.bounds.topLeft == movedTopLeft }
+            assertTrue("$id moved to $movedTopLeft, not an existing slot", to >= 0)
+            assertEquals("$id must move exactly one slot", 1, kotlin.math.abs(to - from))
+        }
+    }
+
+    @Test
     fun targetSectionCardsMapToDistinctFinalSlots() {
         val grid = listOf(
             ReorderItem("a", "s1", Rect(0f, 0f, 100f, 100f)),
