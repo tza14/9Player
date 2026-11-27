@@ -36,7 +36,7 @@ class HomeReorderGoldenTest {
         // 旧主页代码只减了本地 pressOffset，遇到非 (0,0) 的卡片会有偏移；
         // 共享状态机保留正确的内容坐标语义。
         val targetPoint = currentFinger - (sourceBounds.topLeft + pressOffset) + sourceBounds.center
-        val candidates = items.filter { it.id != sourceId }
+        val candidates = items
         val target = candidates.firstOrNull { it.bounds.contains(targetPoint) }
             ?: candidates.minByOrNull { (it.bounds.center - targetPoint).getDistance() }
         val targetIndex = target?.let { targetItem -> items.indexOfFirst { it.id == targetItem.id } } ?: -1
@@ -95,5 +95,22 @@ class HomeReorderGoldenTest {
     @Test
     fun draggingAcrossRowsMatchesLegacy() {
         assertMatches("a", Offset(50f, 160f))
+    }
+
+    @Test
+    fun draggingFirstAwayAndBackWithoutReleaseReturnsToOriginalSlot() {
+        val pressOffset = Offset(20f, 30f)
+        val sourceBounds = items.first { it.id == "a" }.bounds
+        val startFinger = sourceBounds.topLeft + pressOffset
+        val state = ManualReorderState()
+        state.begin("a", startFinger, sourceBounds)
+        state.update(Offset(160f, 160f), items, 12f)
+        assertEquals("d", state.targetId)
+
+        // 不松手，直接拖回原槽位：目标必须重新是自己，让位必须清空。
+        state.update(startFinger, items, 12f)
+        assertEquals("a", state.targetId)
+        assertEquals(false, state.targetPlaceAfter)
+        assertEquals(emptyMap<String, Offset>(), state.displacement)
     }
 }

@@ -82,7 +82,9 @@ internal class ManualReorderState {
             startSectionKey = sourceItem.sectionKey
             startIndex = sourceItems.indexOfFirst { it.id == id }
         }
-        val candidates = items.filter { it.id != id }
+        // 不能排除被拖卡片本身：主页原逻辑允许目标落回自己的原槽位，
+        // 拖出去再拖回来时 target 仍是自己，松手不会改变顺序。
+        val candidates = items
         val target = candidates.firstOrNull { it.bounds.contains(targetPoint) }
             ?: candidates.minByOrNull { (it.bounds.center - targetPoint).getDistanceSquared() }
             ?: run {
