@@ -3,7 +3,6 @@ package moe.tekuza.m9player
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyColumn
@@ -374,6 +374,7 @@ internal fun ShelfLibraryPage(
     onToggleCoverFocus: (ReaderBook) -> Unit,
     onAdjustCover: (ReaderBook) -> Unit,
     onAddShelf: () -> Unit,
+    onMoveShelf: (String, String, Boolean) -> Unit,
     listState: LazyListState,
     statusText: String? = null,
     statusIsError: Boolean = false,
@@ -444,10 +445,16 @@ internal fun ShelfLibraryPage(
         !coverFocusEditMode
     val density = LocalDensity.current
     var draggingBookId by remember { mutableStateOf<String?>(null) }
+    var draggingShelfId by remember { mutableStateOf<String?>(null) }
+    var shelfDragStartRoot by remember { mutableStateOf(Offset.Zero) }
+    var shelfDragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var shelfDragMoved by remember { mutableStateOf(false) }
+    var shelfDragTargetId by remember { mutableStateOf<String?>(null) }
     var dragSourceSectionKey by remember { mutableStateOf<String?>(null) }
     var dragSourceIndex by remember { mutableIntStateOf(-1) }
     var dragStartRoot by remember { mutableStateOf(Offset.Zero) }
     var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
     var dragMoved by remember { mutableStateOf(false) }
     var targetSectionKey by remember { mutableStateOf<String?>(null) }
     var targetBookId by remember { mutableStateOf<String?>(null) }
@@ -459,27 +466,42 @@ internal fun ShelfLibraryPage(
     var pageBounds by remember { mutableStateOf<Rect?>(null) }
     var listViewportBounds by remember { mutableStateOf<Rect?>(null) }
     val draggedBook = books.firstOrNull { it.id == draggingBookId }
-    val targetShelfName = when {
-        targetSectionKey == null -> null
-        targetShelfId == null -> unshelvedName
-        else -> shelves.firstOrNull { it.id == targetShelfId }?.name ?: unshelvedName
-    }
     val displacementByBook: Map<String, Offset> = run {
-        if (
-            draggingBookId == null ||
-            targetSectionKey == null ||
-            targetSectionKey != dragSourceSectionKey
-        ) {
+        if (draggingBookId == null || targetSectionKey == null) {
             return@run emptyMap()
         }
         val section = sections.firstOrNull { it.key == targetSectionKey } ?: return@run emptyMap()
         val books = section.books
+        val result = mutableMapOf<String, Offset>()
+        if (targetSectionKey != dragSourceSectionKey) {
+            // 跨书架拖动：目标书架从插入点开始向下让出一个位置，
+            // 源书架被拖走的位置则向上补位。
+            val targetBookIndex = books.indexOfFirst { it.id == targetBookId }
+            if (targetBookIndex < 0) return@run emptyMap()
+            val insertIndex = (targetBookIndex + if (targetPlaceAfter) 1 else 0)
+                .coerceIn(0, books.size)
+            for (index in insertIndex until books.size) {
+                if (index == 0) continue
+                val previous = bookBounds[books[index - 1].id] ?: continue
+                val current = bookBounds[books[index].id] ?: continue
+                result[books[index].id] = previous.topLeft - current.topLeft
+            }
+            val sourceSection = sections.firstOrNull { it.key == dragSourceSectionKey }
+            val sourceIndex = sourceSection?.books?.indexOfFirst { it.id == draggingBookId } ?: -1
+            if (sourceSection != null && sourceIndex >= 0) {
+                for (index in sourceIndex + 1 until sourceSection.books.size) {
+                    val next = bookBounds[sourceSection.books[index - 1].id] ?: continue
+                    val current = bookBounds[sourceSection.books[index].id] ?: continue
+                    result[sourceSection.books[index].id] = next.topLeft - current.topLeft
+                }
+            }
+            return@run result
+        }
         val sourceIndex = books.indexOfFirst { it.id == draggingBookId }
         val targetIndex = books.indexOfFirst { it.id == targetBookId }
         if (sourceIndex < 0 || targetIndex < 0 || sourceIndex == targetIndex) {
             return@run emptyMap()
         }
-        val result = mutableMapOf<String, Offset>()
         if (sourceIndex < targetIndex) {
             for (index in sourceIndex + 1..targetIndex) {
                 val previous = bookBounds[books[index - 1].id] ?: continue
@@ -501,6 +523,7 @@ internal fun ShelfLibraryPage(
         dragSourceIndex = -1
         dragStartRoot = Offset.Zero
         dragFingerRoot = Offset.Zero
+        dragGrabOffset = Offset.Zero
         dragMoved = false
         targetSectionKey = null
         targetBookId = null
@@ -508,6 +531,55 @@ internal fun ShelfLibraryPage(
         targetIndex = 0
         targetPlaceAfter = false
     }
+    fun resetShelfDrag() {
+        draggingShelfId = null
+        shelfDragStartRoot = Offset.Zero
+        shelfDragFingerRoot = Offset.Zero
+        shelfDragMoved = false
+        shelfDragTargetId = null
+    }
+
+    fun startShelfDrag(shelfId: String, fingerRoot: Offset) {
+        draggingShelfId = shelfId
+        shelfDragStartRoot = fingerRoot
+        shelfDragFingerRoot = fingerRoot
+        shelfDragMoved = false
+        shelfDragTargetId = null
+    }
+
+    fun updateShelfDragTarget() {
+        val finger = shelfDragFingerRoot
+        val target = sections.firstOrNull { section ->
+            section.shelf != null &&
+                section.shelf.id != draggingShelfId &&
+                headerBounds[section.key]?.contains(finger) == true
+        }
+        shelfDragTargetId = target?.shelf?.id
+    }
+
+    fun moveShelfDrag(total: Offset) {
+        if (draggingShelfId == null) return
+        shelfDragFingerRoot = shelfDragStartRoot + total
+        shelfDragMoved = true
+        updateShelfDragTarget()
+    }
+
+    fun endShelfDrag() {
+        val shelfId = draggingShelfId ?: return
+        val moved = shelfDragMoved
+        val targetId = shelfDragTargetId
+        val source = sections.firstOrNull { it.shelf?.id == shelfId }?.shelf
+        val targetSection = sections.firstOrNull { it.shelf?.id == targetId }
+        val targetRect = targetSection?.let { headerBounds[it.key] }
+        val placeAfter = targetRect?.let { shelfDragFingerRoot.y > it.center.y } ?: false
+        resetShelfDrag()
+        if (!moved) {
+            source?.let(onShelfLongPress)
+        } else if (targetId != null && targetId != shelfId) {
+            onMoveShelf(shelfId, targetId, placeAfter)
+        }
+    }
+
     fun updateManualTarget() {
         if (draggingBookId == null) return
         val finger = dragFingerRoot
@@ -577,6 +649,7 @@ internal fun ShelfLibraryPage(
         dragSourceIndex = sourceSection?.books?.indexOfFirst { it.id == bookId } ?: -1
         dragStartRoot = fingerRoot
         dragFingerRoot = fingerRoot
+        dragGrabOffset = fingerRoot - (bookBounds[bookId]?.topLeft ?: fingerRoot)
         dragMoved = false
         targetSectionKey = null
         targetBookId = null
@@ -706,8 +779,23 @@ internal fun ShelfLibraryPage(
                         isSelectionMode = isSelectionMode,
                         selectedBookIds = selectedBookIds,
                         isActive = section.shelf?.id != null && section.shelf.id == activeShelfId,
-                        isDropTarget = targetSectionKey == section.key,
+                        isDropTarget = targetSectionKey == section.key ||
+                            (section.shelf?.id != null && shelfDragTargetId == section.shelf.id),
+                        manualSortEnabled = manualSortEnabled && section.shelf != null,
+                        dragOffset = if (
+                            section.shelf?.id != null && draggingShelfId == section.shelf.id
+                        ) {
+                            shelfDragFingerRoot - shelfDragStartRoot
+                        } else {
+                            Offset.Zero
+                        },
                         onBounds = { bounds -> headerBounds[section.key] = bounds },
+                        onDragStart = { fingerRoot ->
+                            section.shelf?.let { startShelfDrag(it.id, fingerRoot) }
+                        },
+                        onDragMove = ::moveShelfDrag,
+                        onDragEnd = ::endShelfDrag,
+                        onDragCancel = ::resetShelfDrag,
                         onClick = {
                             if (isSelectionMode) {
                                 onToggleShelfBooks(section.books.map { it.id })
@@ -830,22 +918,12 @@ internal fun ShelfLibraryPage(
             val bounds = pageBounds!!
             val draggedBounds = bookBounds[draggingBookId]
             val widthDp = draggedBounds?.width?.let { with(density) { it.toDp() } } ?: 120.dp
-            val widthPx = with(density) { widthDp.toPx() }
-            val heightOffsetPx = draggedBounds?.height ?: with(density) { 96.dp.toPx() }
-            val x = (dragFingerRoot.x - bounds.left - widthPx / 2f)
-                .coerceIn(0f, (bounds.width - widthPx).coerceAtLeast(0f))
-            val y = (dragFingerRoot.y - bounds.top - heightOffsetPx)
-                .coerceIn(0f, (bounds.height - heightOffsetPx).coerceAtLeast(0f))
-            val dropLabel = if (targetSectionKey != null) {
-                stringResource(R.string.shelf_drop_to, targetShelfName ?: unshelvedName)
-            } else {
-                null
-            }
+            val x = dragFingerRoot.x - bounds.left - dragGrabOffset.x
+            val y = dragFingerRoot.y - bounds.top - dragGrabOffset.y
             ShelfDragPreview(
                 book = draggedBook,
                 coverAspect = coverAspect,
                 width = widthDp,
-                targetLabel = dropLabel,
                 modifier = Modifier
                     .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                     .zIndex(10f)
@@ -899,7 +977,6 @@ private fun ShelfDragPreview(
     book: ReaderBook,
     coverAspect: HomeCoverAspect,
     width: androidx.compose.ui.unit.Dp,
-    targetLabel: String?,
     modifier: Modifier = Modifier
 ) {
     val displayCover = book.displayCoverFor(coverAspect)
@@ -938,15 +1015,6 @@ private fun ShelfDragPreview(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!targetLabel.isNullOrBlank()) {
-                Text(
-                    text = targetLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }
@@ -960,9 +1028,15 @@ private fun ShelfLibraryHeader(
     selectedBookIds: Set<String>,
     isActive: Boolean,
     isDropTarget: Boolean,
+    manualSortEnabled: Boolean,
+    dragOffset: Offset,
     onBounds: (Rect) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onDragStart: (Offset) -> Unit,
+    onDragMove: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onToggleSelection: () -> Unit
 ) {
     val bookIds = section.books.map { it.id }
@@ -974,13 +1048,45 @@ private fun ShelfLibraryHeader(
         isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
         else -> hoshiPanelBackgroundColor()
     }
+    var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var dragTotal by remember { mutableStateOf(Offset.Zero) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { onBounds(it.boundsInRoot()) }
+            .offset {
+                IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
+            }
+            .onGloballyPositioned {
+                boundsInRoot = it.boundsInRoot()
+                onBounds(boundsInRoot)
+            }
             .clip(RoundedCornerShape(10.dp))
             .background(container)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (manualSortEnabled) null else onLongClick,
+            )
+            .then(
+                if (manualSortEnabled) {
+                    Modifier.pointerInput(section.key) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { local ->
+                                dragTotal = Offset.Zero
+                                onDragStart(boundsInRoot.topLeft + local)
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                dragTotal += amount
+                                onDragMove(dragTotal)
+                            },
+                            onDragEnd = onDragEnd,
+                            onDragCancel = onDragCancel,
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1109,7 +1215,7 @@ private fun ShelfBookCard(
     Card(
         modifier = Modifier
             .width(cardWidth)
-            .alpha(if (isDragging) 0.25f else 1f)
+            .alpha(if (isDragging) 0f else 1f)
             .onGloballyPositioned { onBookBounds(it.boundsInRoot()) }
             .combinedClickable(
                 onClick = {
@@ -1130,11 +1236,7 @@ private fun ShelfBookCard(
                 )
             },
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        border = if (isDropTarget) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        }
+        border = null
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BoxWithConstraints(
@@ -1327,7 +1429,7 @@ private fun ShelfBookListRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isDragging) 0.25f else 1f)
+            .alpha(if (isDragging) 0f else 1f)
             .onGloballyPositioned { onBookBounds(it.boundsInRoot()) }
             .combinedClickable(
                 onClick = {
@@ -1348,11 +1450,7 @@ private fun ShelfBookListRow(
                 )
             },
         colors = CardDefaults.cardColors(containerColor = hoshiCardBackgroundColor()),
-        border = if (isDropTarget) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        }
+        border = null
     ) {
         Row(
             modifier = Modifier

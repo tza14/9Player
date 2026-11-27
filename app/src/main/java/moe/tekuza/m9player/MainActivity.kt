@@ -1496,6 +1496,21 @@ private fun ReaderSyncScreen() {
         persistShelves(next)
     }
 
+    fun moveShelfInManualOrder(shelfId: String, targetShelfId: String, placeAfter: Boolean) {
+        if (shelfId == targetShelfId) return
+        val fromIndex = shelves.indexOfFirst { it.id == shelfId }
+        if (fromIndex < 0 || shelves.none { it.id == targetShelfId }) return
+        val next = shelves.toMutableList()
+        val moving = next.removeAt(fromIndex)
+        val targetIndex = next.indexOfFirst { it.id == targetShelfId }
+        if (targetIndex < 0) return
+        next.add(
+            (targetIndex + if (placeAfter) 1 else 0).coerceIn(0, next.size),
+            moving,
+        )
+        persistShelves(next)
+    }
+
     fun moveSelectedBooksToShelf(targetShelfId: String?) {
         val ids = selectedBookIds.toSet()
         if (ids.isEmpty()) return
@@ -4254,6 +4269,7 @@ private fun ReaderSyncScreen() {
                         onToggleCoverFocus = ::toggleBookCoverFocus,
                         onAdjustCover = { adjustingBookCoverId = it.id },
                         onAddShelf = { openAddShelfDialogForSelection(false) },
+                        onMoveShelf = ::moveShelfInManualOrder,
                         listState = shelfLibraryListState,
                         statusText = when {
                             srtLoading -> stringResource(R.string.bookreader_parsing_srt)
