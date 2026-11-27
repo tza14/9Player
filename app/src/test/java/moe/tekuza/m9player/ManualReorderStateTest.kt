@@ -46,4 +46,24 @@ class ManualReorderStateTest {
         assertEquals("c", state.targetId)
         assertTrue(state.displacement.containsKey("c"))
     }
+
+    @Test
+    fun targetSectionCardsMapToDistinctFinalSlots() {
+        val grid = listOf(
+            ReorderItem("a", "s1", Rect(0f, 0f, 100f, 100f)),
+            ReorderItem("b", "s1", Rect(0f, 100f, 100f, 200f)),
+            ReorderItem("c", "s2", Rect(0f, 300f, 100f, 400f)),
+            ReorderItem("d", "s2", Rect(110f, 300f, 210f, 400f)),
+        )
+        val state = ManualReorderState()
+        state.begin("a", Offset(10f, 10f), grid[0].bounds)
+        state.update(Offset(10f, 300f), grid, 0f)
+
+        val c = state.displacement["c"]
+        val d = state.displacement["d"]
+        assertTrue(c != null && d != null)
+        // c 去右列，d 去下一行左列；旧 shiftDown 会让它们撞到同一槽位。
+        assertEquals(Offset(110f, 0f), c)
+        assertEquals(Offset(-110f, 100f), d)
+    }
 }

@@ -212,6 +212,13 @@ internal class ManualReorderState {
         displacement = emptyMap()
     }
 
+    /**
+     * 先算最终顺序，再把每张卡映射到“最终 index 对应的旧槽位”。
+     *
+     * 不再让每张卡自己找前/后邻居：原来的 shiftDown 里第一张用 next、
+     * 后面却用 previous，会让多个卡落到同一槽位，表现为叠在一起或
+     * 往左上角飞。按 index 映射天然是一一对应的置换，不会重叠。
+     */
     private fun buildDisplacement(
         items: List<ReorderItem>,
         sourceId: String,
@@ -225,67 +232,67 @@ internal class ManualReorderState {
         if (sourceSectionKey == null || sourceIndex < 0 || targetIndex < 0) {
             return emptyMap()
         }
+        val sourceItem = items.firstOrNull { it.id == sourceId } ?: return emptyMap()
         val result = mutableMapOf<String, Offset>()
         val targetItems = items.filter { it.sectionKey == targetSectionKey }
+        if (targetItems.isEmpty()) return emptyMap()
+
         if (targetSectionKey != sourceSectionKey) {
             val insertIndex = (targetIndex + if (placeAfter) 1 else 0)
                 .coerceIn(0, targetItems.size)
-            shiftDown(targetItems, insertIndex, itemGapPx, result)
+            val targetFinal = targetItems.toMutableList().apply {
+                add(insertIndex, sourceItem)
+            }
+            mapToFinalSlots(targetItems, targetFinal, sourceId, itemGapPx, result)
+
+            val sourceItems = items.filter { it.sectionKey == sourceSectionKey }
             if (closeSourceGap) {
-                val sourceItems = items.filter { it.sectionKey == sourceSectionKey }
-                for (index in sourceIndex + 1 until sourceItems.size) {
-                    val previous = sourceItems[index - 1].bounds
-                    val current = sourceItems[index].bounds
-                    result[sourceItems[index].id] = previous.topLeft - current.topLeft
-                }
+                val sourceFinal = sourceItems.filterNot { it.id == sourceId }
+                mapToFinalSlots(sourceItems, sourceFinal, sourceId, itemGapPx, result)
             }
             return result
         }
-        if (sourceIndex < targetIndex) {
-            // 往下拖时，源位置后面的卡片上移补位。书架库关闭这一步，
-            // 避免右列卡片补位时看起来往左上角“飞”。
-            if (closeSourceGap) {
-                for (index in sourceIndex + 1..targetIndex) {
-                    val previous = targetItems[index - 1].bounds
-                    val current = targetItems[index].bounds
-                    result[targetItems[index].id] = previous.topLeft - current.topLeft
-                }
-            }
-        } else if (sourceIndex > targetIndex) {
-            for (index in targetIndex until sourceIndex) {
-                val next = targetItems[index + 1].bounds
-                val current = targetItems[index].bounds
-                result[targetItems[index].id] = next.topLeft - current.topLeft
-            }
-        }
+
+        val base = targetItems.filterNot { it.id == sourceId }
+        val baseTargetIndex = targetIndex - if (sourceIndex < targetIndex) 1 else 0
+        val insertIndex = (baseTargetIndex + if (placeAfter) 1 else 0)
+            .coerceIn(0, base.size)
+        val finalOrder = base.toMutableList().apply { add(insertIndex, sourceItem) }
+        mapToFinalSlots(targetItems, finalOrder, sourceId, itemGapPx, result)
         return result
     }
 
-    private fun shiftDown(
-        items: List<ReorderItem>,
-        insertIndex: Int,
+    private fun mapToFinalSlots(
+        sectionItems: List<ReorderItem>,
+        finalOrder: List<ReorderItem>,
+        sourceId: String,
         itemGapPx: Float,
         result: MutableMap<String, Offset>,
     ) {
-        for (index in insertIndex until items.size) {
-            val current = items[index].bounds
-            if (index == insertIndex) {
-                val next = items.getOrNull(index + 1)?.bounds
-                result[items[index].id] = if (next != null) {
-                    next.topLeft - current.topLeft
-                } else {
-                    // 网格最后一个槽位没有“下一张卡”可对齐。直接在原列向下
-                    // 会让右列卡片竖着掉；下一槽位应是下一行左列。
-                    val firstLeft = items.firstOrNull()?.bounds?.left ?: current.left
-                    Offset(
-                        x = firstLeft - current.left,
-                        y = current.height + itemGapPx,
-                    )
-                }
-            } else {
-                val previous = items[index - 1].bounds
-                result[items[index].id] = previous.topLeft - current.topLeft
+        val finalIndexById = finalOrder.withIndex().associate { it.value.id to it.index }
+        for (item in sectionItems) {
+            if (item.id == sourceId) continue
+            val newIndex = finalIndexById[item.id] ?: continue
+            val slot = sectionSlotTopLeft(sectionItems, newIndex, itemGapPx)
+            val delta = slot - item.bounds.topLeft
+            if (delta != Offset.Zero) {
+                result[item.id] = delta
             }
         }
+    }
+
+    private fun sectionSlotTopLeft(
+        sectionItems: List<ReorderItem>,
+        index: Int,
+        itemGapPx: Float,
+    ): Offset {
+        if (index < sectionItems.size) {
+            return sectionItems[index].bounds.topLeft
+        }
+        // 追加到末尾时没有“下一张卡”的槽位可用。下一行左列是安全的
+        // 虚拟槽位；右列卡片会自然左移一格，不会竖着掉。
+        val last = sectionItems.last().bounds
+        val firstLeft = sectionItems.first().bounds.left
+        return Offset(firstLeft, last.bottom + itemGapPx)
     }
 }
