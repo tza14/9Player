@@ -103,17 +103,7 @@ internal class ManualReorderState {
         // 不能排除被拖卡片本身：主页原逻辑允许目标落回自己的原槽位，
         // 拖出去再拖回来时 target 仍是自己，松手不会改变顺序。
         val candidates = items
-        // 目标带滞回：指针在两张卡交界处时，不要几毫秒内来回换目标。
-        // 否则让位 offset 会反复反转，看起来就是卡片在乱跳/叠在一起。
-        val stickyTarget = targetId?.let { currentId ->
-            candidates.firstOrNull { it.id == currentId }?.takeIf { current ->
-                val margin = minOf(current.bounds.width, current.bounds.height) * 0.08f
-                targetPoint.x in (current.bounds.left - margin)..(current.bounds.right + margin) &&
-                    targetPoint.y in (current.bounds.top - margin)..(current.bounds.bottom + margin)
-            }
-        }
-        val target = stickyTarget
-            ?: candidates.firstOrNull { it.bounds.contains(targetPoint) }
+        val target = candidates.firstOrNull { it.bounds.contains(targetPoint) }
             ?: candidates.minByOrNull { (it.bounds.center - targetPoint).getDistanceSquared() }
             ?: run {
                 targetSectionKey = null
@@ -131,20 +121,7 @@ internal class ManualReorderState {
             targetPoint.y > target.bounds.center.y ||
                 (targetPoint.y == target.bounds.center.y && targetPoint.x > target.bounds.center.x)
         }
-        // 跨 section 的 after 也要滞回，避免在目标卡中心线上抖动。
-        val nextPlaceAfter = if (
-            targetSectionKey == target.sectionKey &&
-            targetId == target.id
-        ) {
-            val hysteresis = target.bounds.height * 0.12f
-            if (targetPlaceAfter) {
-                targetPoint.y > target.bounds.center.y - hysteresis
-            } else {
-                targetPoint.y > target.bounds.center.y + hysteresis
-            }
-        } else {
-            rawPlaceAfter
-        }
+        val nextPlaceAfter = rawPlaceAfter
         // 目标槽位没变时不要每帧重新生成 displacement Map：
         // 每次赋值都会让整页卡片重组，首拖时尤其明显。
         if (

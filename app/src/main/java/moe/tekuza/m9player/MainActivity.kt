@@ -4489,20 +4489,13 @@ private fun ReaderSyncScreen() {
                 }
 
                 fun Modifier.dragVisual(bookId: String): Modifier {
-                    val dragging = manualReorder.draggingId == bookId
-                    val bounds = shelfCardBounds[bookId]
-                    val translation = if (dragging && bounds != null) {
-                        manualReorder.translationFor(bookId, bounds)
-                    } else {
-                        Offset.Zero
-                    }
-                    // 始终保留 graphicsLayer：第一次拖动时才创建 layer 会把
-                    // AndroidView 封面纹理上传挤到拖动首帧，表现为“第一次必卡”。
-                    // 静止时也挂一个空 layer，让它在首屏绘制阶段就预热。
+                    if (manualReorder.draggingId != bookId) return this
+                    val bounds = shelfCardBounds[bookId] ?: return this
+                    val translation = manualReorder.translationFor(bookId, bounds)
                     return this.graphicsLayer {
                         translationX = translation.x
                         translationY = translation.y
-                        alpha = if (dragging) 0.92f else 1f
+                        alpha = 0.92f
                     }
                 }
 

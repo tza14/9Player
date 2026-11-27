@@ -98,6 +98,27 @@ class HomeReorderGoldenTest {
     }
 
     @Test
+    fun targetChangesDuringOneDragMatchLegacyAtEveryStep() {
+        val pressOffset = Offset(20f, 30f)
+        val source = items.first { it.id == "a" }
+        val startFinger = source.bounds.topLeft + pressOffset
+        val state = ManualReorderState()
+        state.begin("a", startFinger, source.bounds)
+
+        // 依次拖到 d、b、c，再回 a；目标每次变化都要和旧主页算法一致。
+        listOf("d", "b", "c", "a").forEach { targetId ->
+            val targetBounds = items.first { it.id == targetId }.bounds
+            val desiredPoint = targetBounds.center
+            val currentFinger = desiredPoint - source.bounds.center + startFinger
+            state.update(currentFinger, items, 12f)
+            val expected = legacy("a", startFinger, pressOffset, currentFinger)
+            assertEquals("target at $targetId", expected.targetId, state.targetId)
+            assertEquals("after at $targetId", expected.placeAfter, state.targetPlaceAfter)
+            assertEquals("displacement at $targetId", expected.displacement, state.displacement)
+        }
+    }
+
+    @Test
     fun draggingFirstAwayAndBackWithoutReleaseReturnsToOriginalSlot() {
         val pressOffset = Offset(20f, 30f)
         val sourceBounds = items.first { it.id == "a" }.bounds
