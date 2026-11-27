@@ -142,9 +142,6 @@ internal class ManualReorderState {
         targetSectionKey = target.sectionKey
         targetId = target.id
         targetPlaceAfter = nextPlaceAfter
-        reorderLog {
-            "target id=$id section=${target.sectionKey} target=${target.id} after=$nextPlaceAfter"
-        }
         displacement = buildDisplacement(
             items = items,
             sourceId = id,
@@ -155,6 +152,11 @@ internal class ManualReorderState {
             placeAfter = targetPlaceAfter,
             itemGapPx = itemGapPx,
         )
+        reorderLog {
+            "target id=$id section=${target.sectionKey} target=${target.id} " +
+                "sourceIndex=$startIndex targetIndex=$targetIndex after=$targetPlaceAfter " +
+                "disp=${displacement.entries.joinToString { "${it.key.take(8)}:${it.value}" }}"
+        }
     }
 
     fun end() {
