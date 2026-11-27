@@ -50,6 +50,13 @@ internal class ManualReorderState {
     private var startSectionKey: String? = null
     private var startIndex = -1
 
+    /**
+     * 跨 section 拖动时，源 section 是否在视觉上补位。
+     * 书架库关掉它：源书架保持原位，避免下面的卡片被“吸”到左上角；
+     * 只让目标 section 让出插入空间。
+     */
+    var closeSourceGap: Boolean = true
+
     var onDrop: (id: String, sectionKey: String, targetId: String?, placeAfter: Boolean) -> Unit =
         { _, _, _, _ -> }
     var onRename: (String) -> Unit = {}
@@ -224,19 +231,25 @@ internal class ManualReorderState {
             val insertIndex = (targetIndex + if (placeAfter) 1 else 0)
                 .coerceIn(0, targetItems.size)
             shiftDown(targetItems, insertIndex, itemGapPx, result)
-            val sourceItems = items.filter { it.sectionKey == sourceSectionKey }
-            for (index in sourceIndex + 1 until sourceItems.size) {
-                val previous = sourceItems[index - 1].bounds
-                val current = sourceItems[index].bounds
-                result[sourceItems[index].id] = previous.topLeft - current.topLeft
+            if (closeSourceGap) {
+                val sourceItems = items.filter { it.sectionKey == sourceSectionKey }
+                for (index in sourceIndex + 1 until sourceItems.size) {
+                    val previous = sourceItems[index - 1].bounds
+                    val current = sourceItems[index].bounds
+                    result[sourceItems[index].id] = previous.topLeft - current.topLeft
+                }
             }
             return result
         }
         if (sourceIndex < targetIndex) {
-            for (index in sourceIndex + 1..targetIndex) {
-                val previous = targetItems[index - 1].bounds
-                val current = targetItems[index].bounds
-                result[targetItems[index].id] = previous.topLeft - current.topLeft
+            // 往下拖时，源位置后面的卡片上移补位。书架库关闭这一步，
+            // 避免右列卡片补位时看起来往左上角“飞”。
+            if (closeSourceGap) {
+                for (index in sourceIndex + 1..targetIndex) {
+                    val previous = targetItems[index - 1].bounds
+                    val current = targetItems[index].bounds
+                    result[targetItems[index].id] = previous.topLeft - current.topLeft
+                }
             }
         } else if (sourceIndex > targetIndex) {
             for (index in targetIndex until sourceIndex) {
