@@ -35,6 +35,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -645,7 +646,7 @@ internal fun homeSortLabelRes(sort: HomeLibrarySort): Int = when (sort) {
 @Composable
 private fun animateDragDisplacement(target: Offset): Offset = animateOffsetAsState(
     targetValue = target,
-    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    animationSpec = snap(),
     label = "shelfDragDisplacement"
 ).value
 

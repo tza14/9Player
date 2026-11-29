@@ -3,6 +3,7 @@ package moe.tekuza.m9player
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -1238,10 +1239,9 @@ private fun ShelfBookCard(
         displayCover?.source == ReaderBookCoverSource.AUDIO
     val animatedDisplacement by animateOffsetAsState(
         targetValue = displacement,
-        animationSpec = spring(
-            stiffness = Spring.StiffnessMediumLow,
-            dampingRatio = Spring.DampingRatioNoBouncy
-        ),
+        // 让位直接落到固定槽位，不做弹簧插值；插值期间会短暂出现
+        // “3 2 / 1”这种中间顺序，看起来像动画错了。
+        animationSpec = snap(),
         label = "shelf-book-displacement-${book.id}"
     )
     Card(
@@ -1452,10 +1452,7 @@ private fun ShelfBookListRow(
         displayCover?.source == ReaderBookCoverSource.AUDIO
     val animatedDisplacement by animateOffsetAsState(
         targetValue = displacement,
-        animationSpec = spring(
-            stiffness = Spring.StiffnessMediumLow,
-            dampingRatio = Spring.DampingRatioNoBouncy
-        ),
+        animationSpec = snap(),
         label = "shelf-book-row-displacement-${book.id}"
     )
     Card(
