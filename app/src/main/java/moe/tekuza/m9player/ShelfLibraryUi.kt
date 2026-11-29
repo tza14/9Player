@@ -766,15 +766,22 @@ internal fun ShelfLibraryPage(
                         // 让出的空间补成 section 的额外底部高度，避免卡片
                         // 画到下一段上面。
                         val sectionBookIds = section.books.mapTo(mutableSetOf()) { it.id }
-                        // 最后一行已满时追加：不生成下一行虚拟槽位，也不撑高
-                        // section；右侧蓝条表示追加到末尾。
-                        val appendAtEnd = view == HomeLibraryView.BOOKSHELF &&
+                        // 最后一行已满时，末尾追加/插到最后一本前后都不生成
+                        // 下一行空槽位：追加用右侧蓝条，插到最后一本前用中间蓝条。
+                        val lastRowFull = view == HomeLibraryView.BOOKSHELF &&
                             draggingBookId != null &&
                             section.books.size >= 2 &&
-                            section.books.size % 2 == 0 &&
-                            targetBookId == section.books.last().id &&
+                            section.books.size % 2 == 0
+                        val lastBook = section.books.lastOrNull()
+                        val secondLastBook = section.books.getOrNull(section.books.lastIndex - 1)
+                        val appendAtEnd = lastRowFull &&
+                            targetBookId == lastBook?.id &&
                             targetPlaceAfter
-                        val effectiveDisplacement = if (appendAtEnd) {
+                        val insertBeforeLast = lastRowFull && (
+                            (targetBookId == lastBook?.id && !targetPlaceAfter) ||
+                                (targetBookId == secondLastBook?.id && targetPlaceAfter)
+                            )
+                        val effectiveDisplacement = if (appendAtEnd || insertBeforeLast) {
                             emptyMap()
                         } else {
                             displacementByBook.filterKeys { it in sectionBookIds }
@@ -840,6 +847,15 @@ internal fun ShelfLibraryPage(
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
                                             .padding(end = 2.dp)
+                                            .width(4.dp)
+                                            .height(lastCardHeight)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                } else if (insertBeforeLast) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
                                             .width(4.dp)
                                             .height(lastCardHeight)
                                             .clip(RoundedCornerShape(2.dp))
