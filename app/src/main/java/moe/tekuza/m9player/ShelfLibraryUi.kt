@@ -786,6 +786,11 @@ internal fun ShelfLibraryPage(
                         } else {
                             displacementByBook.filterKeys { it in sectionBookIds }
                         }
+                        logDebug("ManualReorder") {
+                            "bars section=${section.name} append=$appendAtEnd before=$insertBeforeLast " +
+                                "size=${section.books.size} view=$view target=$targetBookId " +
+                                "after=$targetPlaceAfter disp=${effectiveDisplacement.size}"
+                        }
                         val extraBottomPx = effectiveDisplacement.values
                             .maxOfOrNull { it.y.coerceAtLeast(0f) }
                             ?: 0f
