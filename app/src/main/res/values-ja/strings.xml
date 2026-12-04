@@ -206,6 +206,14 @@
     <string name="reader_no_prev_page">これが最初のページです</string>
     <string name="dictionary_import_stage_done">完了</string>
     <string name="dictionary_display_settings">表示設定</string>
+    <string name="dictionary_stroke_font_title">書き順フォント</string>
+    <string name="dictionary_stroke_font_description">漢字辞書用の書き順フォントをダウンロードします（約 18 MB）。</string>
+    <string name="dictionary_stroke_font_download">書き順フォントをダウンロード</string>
+    <string name="dictionary_stroke_font_downloading">ダウンロード中…</string>
+    <string name="dictionary_stroke_font_installed">インストール済み</string>
+    <string name="dictionary_stroke_font_failed">ダウンロード失敗：%1$s</string>
+    <string name="dictionary_stroke_font_confirm_title">書き順フォントをダウンロード</string>
+    <string name="dictionary_stroke_font_confirm_message">KanjiStrokeOrders フォント（約 18 MB）をダウンロードします。続行しますか？</string>
     <string name="dictionary_collapse_expand_all">すべて展開</string>
     <string name="dictionary_collapse_collapse_all">すべて折りたたむ</string>
     <string name="dictionary_collapse_custom_configure">既定で折りたたむ辞書を設定（%1$d）</string>
@@ -313,7 +321,6 @@
     <string name="status_restore_books_failed_count">%1$d 冊の復元に失敗しました。</string>
     <string name="status_restore_book_failed">書籍の復元に失敗しました：%1$s</string>
     <string name="status_restore_bookshelf_failed">本棚の復元に失敗しました。</string>
-    <string name="status_duplicate_dictionary_detected">重複辞書を検出しました：%1$s</string>
     <string name="error_anki_not_installed">AnkiDroid がインストールされていません。</string>
     <string name="error_anki_api_unavailable">AnkiDroid はインストールされていますが、API を利用できません。AnkiDroid を一度開き、必要なら API を有効にしてから再試行してください。</string>
     <string name="error_anki_permission_required">Anki 権限がありません。まず 設定 &gt; Anki で許可してください。</string>

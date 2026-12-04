@@ -1804,19 +1804,6 @@ function flushPendingHistoryRestore() {
     appendPendingHistoryRestore(true);
 }
 
-function beginRedirect() {
-    flushPendingHistoryRestore();
-    resetDictionaryMediaObserver();
-    backStack.push(snapshot());
-    forwardStack.length = 0;
-    window.lookupEntries = undefined;
-    audioUrls = {};
-    selectedDictionaries = {};
-    const container = document.getElementById('entries-container');
-    container.innerHTML = '';
-    return container;
-}
-
 window.replacePopupResults = function(count, initialEntries) {
     flushPendingHistoryRestore();
     renderGeneration++;
@@ -1882,7 +1869,15 @@ function redirectKanji(data) {
     if (!data || !Array.isArray(data.entries) || data.entries.length === 0) {
         return;
     }
-    const container = beginRedirect();
+    flushPendingHistoryRestore();
+    resetDictionaryMediaObserver();
+    backStack.push(snapshot());
+    forwardStack.length = 0;
+    window.lookupEntries = undefined;
+    audioUrls = {};
+    selectedDictionaries = {};
+    const container = document.getElementById('entries-container');
+    container.innerHTML = '';
     window.entryCount = 0;
     container.appendChild(buildKanjiEntry(data));
     publishHistory();

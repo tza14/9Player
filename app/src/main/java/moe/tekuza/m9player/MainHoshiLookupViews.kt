@@ -96,11 +96,6 @@ internal fun MainHoshiResultWebView(
             offsetState.selectionOffsetY = selectionOffsetY
             offsetState.windowOffsetAdjustmentX = windowOffsetAdjustmentX
             offsetState.windowOffsetAdjustmentY = windowOffsetAdjustmentY
-            webView.webViewClient = PopupMessageWebViewClient(
-                callbackHolder = callbackHolder,
-                assets = assets,
-                fontRequestHandler = KanjiFontRequestHandler(context.applicationContext),
-            )
             if (loadedHtml != html) {
                 lookupResultsHolder.results = results
                 loadedHtml = html

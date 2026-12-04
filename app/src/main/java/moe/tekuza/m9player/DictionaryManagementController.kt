@@ -260,22 +260,6 @@ internal class DictionaryManagementController(
                         .forEach { oldKey ->
                             withContext(Dispatchers.IO) { deleteDictionaryStorage(context, oldKey) }
                         }
-                } else {
-                    val duplicateByLoadedDictionary = nextLoadedDictionaries.any {
-                        it.name.equals(parsedDictionary.name, ignoreCase = true) &&
-                            it.entryCount > 0 &&
-                            parsedDictionary.entryCount > 0 &&
-                            it.entryCount == parsedDictionary.entryCount
-                    }
-                    if (duplicateByLoadedDictionary) {
-                        parsedDictionary.cacheKey
-                            .takeIf { it.isNotBlank() }
-                            ?.let { key ->
-                                withContext(Dispatchers.IO) { deleteDictionaryStorage(context, key) }
-                            }
-                        importErrors += context.getString(R.string.status_duplicate_dictionary_detected, parsedDictionary.name)
-                        return@forEachIndexed
-                    }
                 }
 
                 nextLoadedDictionaries = nextLoadedDictionaries + parsedDictionary

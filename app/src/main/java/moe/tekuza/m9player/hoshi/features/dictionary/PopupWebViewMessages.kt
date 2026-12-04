@@ -13,7 +13,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
-import java.io.File
+import java.io.FileInputStream
 import de.manhhao.hoshi.LookupResult
 import moe.tekuza.m9player.KanjiStrokeOrderFont
 import moe.tekuza.m9player.hoshi.dictionary.HoshiDictionaryQuerySession
@@ -147,12 +147,13 @@ internal class KanjiFontRequestHandler(
         ) {
             return null
         }
-        val font = KanjiStrokeOrderFont.file(context)
         if (!KanjiStrokeOrderFont.isInstalled(context)) return null
+        val stream = runCatching { FileInputStream(KanjiStrokeOrderFont.file(context)) }.getOrNull()
+            ?: return null
         return WebResourceResponse(
             "font/ttf",
             null,
-            ByteArrayInputStream(font.readBytes()),
+            stream,
         )
     }
 }

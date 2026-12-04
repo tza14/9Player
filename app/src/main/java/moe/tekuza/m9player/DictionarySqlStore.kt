@@ -191,8 +191,8 @@ private fun deleteDictionaryStorageDir(context: Context, cacheKey: String): Bool
 internal fun invalidateDictionaryLookupCaches() {
     synchronized(hoshiLookupPreparedLock) {
         hoshiLookupPreparedKey = null
+        HoshiDictionaryQuerySession.clear()
     }
-    HoshiDictionaryQuerySession.clear()
 }
 
 private data class HoshiDictionaryBinding(
@@ -487,6 +487,11 @@ private fun importDictionaryZipWithHoshi(
                 publishParent.deleteRecursively()
             }
         }
+        HoshiDictionaryType.entries
+            .filterNot { it in dictionaryTypes }
+            .forEach { staleType ->
+                File(hoshiRoot, staleType.directoryName).deleteRecursively()
+            }
         val publishMs = (SystemClock.elapsedRealtimeNanos() - publishStartNs) / 1_000_000L
         val importedDir = File(File(hoshiRoot, dictionaryType.directoryName), stagedImportedDir.name)
             .takeIf(::isValidHoshiDictionaryDir)

@@ -325,7 +325,6 @@
     <string name="status_restore_books_failed_count">恢复书籍时有 %1$d 本失败。</string>
     <string name="status_restore_book_failed">恢复书籍失败：%1$s</string>
     <string name="status_restore_bookshelf_failed">恢复书架失败。</string>
-    <string name="status_duplicate_dictionary_detected">检测到重复辞典：%1$s</string>
     <string name="error_anki_not_installed">AnkiDroid is not installed.</string>
     <string name="error_anki_api_unavailable">AnkiDroid is installed, but its API is unavailable. Open AnkiDroid once, enable the API if needed, then retry.</string>
     <string name="error_anki_permission_required">Anki permission not granted. Authorize in 设置 &gt; Anki first.</string>
