@@ -1,6 +1,7 @@
 package moe.tekuza.m9player.hoshi.features.dictionary
 
 import android.content.Context
+import de.manhhao.hoshi.KanjiResult
 import de.manhhao.hoshi.LookupResult
 import moe.tekuza.m9player.AudiobookSettingsConfig
 import moe.tekuza.m9player.logDebug
@@ -34,6 +35,24 @@ internal data class LookupPopupAssets(
 }
 
 internal object LookupPopupHtml {
+    fun kanjiJsonString(result: KanjiResult): String {
+        return JSONObject().apply {
+            put("character", result.character)
+            put("entries", JSONArray().apply {
+                result.entries.forEach { entry ->
+                    put(JSONObject().apply {
+                        put("dictName", entry.dictName)
+                        put("onyomi", entry.onyomi)
+                        put("kunyomi", entry.kunyomi)
+                        put("meanings", JSONArray().apply {
+                            entry.definitions.forEach { put(it) }
+                        })
+                    })
+                }
+            })
+        }.toString()
+    }
+
     fun render(
         results: List<LookupResult>,
         assets: LookupPopupAssets? = null,
@@ -241,6 +260,13 @@ internal object LookupPopupHtml {
                                     return window.HoshiPopup.lookupRedirectAt(JSON.stringify(payload));
                                 }
                                 return 0;
+                            } },
+                            kanjiRedirect: { postMessage: async function(character) {
+                                if (window.HoshiPopup && window.HoshiPopup.kanjiRedirect) {
+                                    var json = window.HoshiPopup.kanjiRedirect(character);
+                                    return json ? JSON.parse(json) : null;
+                                }
+                                return null;
                             } }
                         }
                     };
@@ -395,11 +421,24 @@ internal object LookupPopupHtml {
             }
         })
         put("pitches", JSONArray().apply {
-            term.pitches.forEach { pitch ->
+            term.pitches.forEach { pitchEntry ->
                 put(JSONObject().apply {
-                    put("dictionary", pitch.dictName)
-                    put("pitchPositions", JSONArray().apply {
-                        pitch.pitchPositions.distinct().forEach { put(it) }
+                    put("dictionary", pitchEntry.dictName)
+                    put("pitches", JSONArray().apply {
+                        // 同一词典内的完全重复项只保留一条（与旧的 pitchPositions.distinct() 对齐）。
+                        val seen = HashSet<String>()
+                        pitchEntry.pitches.forEach { pitch ->
+                            if (!seen.add("${pitch.position}\u0001${pitch.pattern}")) return@forEach
+                            put(JSONObject().apply {
+                                put("position", pitch.position)
+                                put("pattern", pitch.pattern)
+                                put("nasal", JSONArray().apply { pitch.nasal.forEach { put(it) } })
+                                put("devoice", JSONArray().apply { pitch.devoice.forEach { put(it) } })
+                            })
+                        }
+                    })
+                    put("transcriptions", JSONArray().apply {
+                        pitchEntry.transcriptions.forEach { put(it) }
                     })
                 })
             }

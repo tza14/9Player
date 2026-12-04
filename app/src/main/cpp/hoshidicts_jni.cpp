@@ -256,24 +256,37 @@ std::string json_error(std::string_view message) {
 }
 
 std::string build_import_json(const ImportResult& result) {
+  const auto& counts = result.summary.counts;
+  size_t meta_count = 0;
+  for (const auto& [mode, count] : counts.termMeta) {
+    (void)mode;
+    meta_count += count;
+  }
+  const auto meta_count_for = [&](const char* key) {
+    const auto it = counts.termMeta.find(key);
+    return it == counts.termMeta.end() ? size_t{0} : it->second;
+  };
+  const size_t frequency_count = meta_count_for("freq");
+  const size_t pitch_count = meta_count_for("pitch") + meta_count_for("ipa");
+
   std::ostringstream out;
   out << '{';
   out << "\"success\":" << (result.success ? "true" : "false");
   out << ",\"title\":";
   append_json_string(out, result.title);
-  out << ",\"termCount\":" << result.term_count;
-  out << ",\"metaCount\":" << result.meta_count;
-  out << ",\"frequencyCount\":" << result.freq_count;
-  out << ",\"pitchCount\":" << result.pitch_count;
-  out << ",\"mediaCount\":" << result.media_count;
+  out << ",\"termCount\":" << counts.terms.total;
+  out << ",\"metaCount\":" << meta_count;
+  out << ",\"frequencyCount\":" << frequency_count;
+  out << ",\"pitchCount\":" << pitch_count;
+  out << ",\"kanjiCount\":" << counts.kanji.total;
+  out << ",\"mediaCount\":" << counts.media.total;
 
   out << ",\"dictPath\":";
   append_json_string(out, result.success ? result.dict_path : std::string{});
 
   out << ",\"errors\":[";
-  for (size_t i = 0; i < result.errors.size(); ++i) {
-    if (i > 0) out << ',';
-    append_json_string(out, result.errors[i]);
+  if (!result.error.empty()) {
+    append_json_string(out, result.error);
   }
   out << "]";
   out << '}';
@@ -355,18 +368,53 @@ jobjectArray new_frequency_entry_array(JNIEnv* env, const std::vector<FrequencyE
   return array;
 }
 
+jintArray new_int_array(JNIEnv* env, const std::vector<int>& values) {
+  jintArray array = env->NewIntArray(static_cast<jsize>(values.size()));
+  if (!values.empty()) {
+    env->SetIntArrayRegion(array, 0, static_cast<jsize>(values.size()),
+                           reinterpret_cast<const jint*>(values.data()));
+  }
+  return array;
+}
+
+jobject new_pitch(JNIEnv* env, const Pitch& pitch) {
+  jclass cls = env->FindClass("de/manhhao/hoshi/Pitch");
+  jmethodID ctor = env->GetMethodID(cls, "<init>", "(ILjava/lang/String;[I[I)V");
+  jstring pattern = new_string(env, pitch.pattern);
+  jintArray nasal = new_int_array(env, pitch.nasal);
+  jintArray devoice = new_int_array(env, pitch.devoice);
+  jobject out = env->NewObject(cls, ctor, static_cast<jint>(pitch.position), pattern, nasal, devoice);
+  env->DeleteLocalRef(pattern);
+  env->DeleteLocalRef(nasal);
+  env->DeleteLocalRef(devoice);
+  return out;
+}
+
 jobject new_pitch_entry(JNIEnv* env, const PitchEntry& entry) {
   jclass cls = env->FindClass("de/manhhao/hoshi/PitchEntry");
-  jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;[I)V");
+  jmethodID ctor = env->GetMethodID(
+      cls, "<init>", "(Ljava/lang/String;[Lde/manhhao/hoshi/Pitch;[Ljava/lang/String;)V");
   jstring dict_name = new_string(env, entry.dict_name);
-  jintArray positions = env->NewIntArray(static_cast<jsize>(entry.pitch_positions.size()));
-  if (!entry.pitch_positions.empty()) {
-    env->SetIntArrayRegion(positions, 0, static_cast<jsize>(entry.pitch_positions.size()),
-                           reinterpret_cast<const jint*>(entry.pitch_positions.data()));
+  jclass pitch_class = env->FindClass("de/manhhao/hoshi/Pitch");
+  jobjectArray pitches =
+      env->NewObjectArray(static_cast<jsize>(entry.pitches.size()), pitch_class, nullptr);
+  for (size_t i = 0; i < entry.pitches.size(); ++i) {
+    jobject item = new_pitch(env, entry.pitches[i]);
+    env->SetObjectArrayElement(pitches, static_cast<jsize>(i), item);
+    env->DeleteLocalRef(item);
   }
-  jobject out = env->NewObject(cls, ctor, dict_name, positions);
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray transcriptions =
+      env->NewObjectArray(static_cast<jsize>(entry.transcriptions.size()), string_class, nullptr);
+  for (size_t i = 0; i < entry.transcriptions.size(); ++i) {
+    jstring item = new_string(env, entry.transcriptions[i]);
+    env->SetObjectArrayElement(transcriptions, static_cast<jsize>(i), item);
+    env->DeleteLocalRef(item);
+  }
+  jobject out = env->NewObject(cls, ctor, dict_name, pitches, transcriptions);
   env->DeleteLocalRef(dict_name);
-  env->DeleteLocalRef(positions);
+  env->DeleteLocalRef(pitches);
+  env->DeleteLocalRef(transcriptions);
   return out;
 }
 
@@ -400,6 +448,49 @@ jobject new_term_result(JNIEnv* env, const TermResult& term) {
   env->DeleteLocalRef(glossaries);
   env->DeleteLocalRef(frequencies);
   env->DeleteLocalRef(pitches);
+  return out;
+}
+
+jobject new_kanji_entry(JNIEnv* env, const KanjiEntry& entry) {
+  jclass cls = env->FindClass("de/manhhao/hoshi/KanjiEntry");
+  jmethodID ctor = env->GetMethodID(
+      cls, "<init>",
+      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V");
+  jstring dict_name = new_string(env, entry.dict_name);
+  jstring onyomi = new_string(env, entry.onyomi);
+  jstring kunyomi = new_string(env, entry.kunyomi);
+  jclass string_class = env->FindClass("java/lang/String");
+  jobjectArray definitions =
+      env->NewObjectArray(static_cast<jsize>(entry.definitions.size()), string_class, nullptr);
+  for (size_t i = 0; i < entry.definitions.size(); ++i) {
+    jstring definition = new_string(env, entry.definitions[i]);
+    env->SetObjectArrayElement(definitions, static_cast<jsize>(i), definition);
+    env->DeleteLocalRef(definition);
+  }
+  jobject out = env->NewObject(cls, ctor, dict_name, onyomi, kunyomi, definitions);
+  env->DeleteLocalRef(dict_name);
+  env->DeleteLocalRef(onyomi);
+  env->DeleteLocalRef(kunyomi);
+  env->DeleteLocalRef(definitions);
+  return out;
+}
+
+jobject new_kanji_result(JNIEnv* env, const KanjiResult& result) {
+  jclass entry_class = env->FindClass("de/manhhao/hoshi/KanjiEntry");
+  jobjectArray entries =
+      env->NewObjectArray(static_cast<jsize>(result.entries.size()), entry_class, nullptr);
+  for (size_t i = 0; i < result.entries.size(); ++i) {
+    jobject entry = new_kanji_entry(env, result.entries[i]);
+    env->SetObjectArrayElement(entries, static_cast<jsize>(i), entry);
+    env->DeleteLocalRef(entry);
+  }
+  jclass result_class = env->FindClass("de/manhhao/hoshi/KanjiResult");
+  jmethodID ctor = env->GetMethodID(
+      result_class, "<init>", "(Ljava/lang/String;[Lde/manhhao/hoshi/KanjiEntry;)V");
+  jstring character = new_string(env, result.character);
+  jobject out = env->NewObject(result_class, ctor, character, entries);
+  env->DeleteLocalRef(character);
+  env->DeleteLocalRef(entries);
   return out;
 }
 
@@ -478,7 +569,8 @@ Java_de_manhhao_hoshi_HoshiDicts_rebuildQuery(JNIEnv* env,
                                               jlong session,
                                               jobjectArray term_paths,
                                               jobjectArray freq_paths,
-                                              jobjectArray pitch_paths) {
+                                              jobjectArray pitch_paths,
+                                              jobjectArray kanji_paths) {
   auto* obj = reinterpret_cast<LookupContext*>(session);
   if (obj == nullptr) return;
   std::lock_guard<std::mutex> lock(obj->mutex);
@@ -496,6 +588,10 @@ Java_de_manhhao_hoshi_HoshiDicts_rebuildQuery(JNIEnv* env,
   for (const auto& path : jstring_array_to_vector(env, pitch_paths)) {
     obj->dictionary_paths.push_back(path);
     obj->query.add_pitch_dict(path);
+  }
+  for (const auto& path : jstring_array_to_vector(env, kanji_paths)) {
+    obj->dictionary_paths.push_back(path);
+    obj->query.add_kanji_dict(path);
   }
 }
 
@@ -517,6 +613,20 @@ Java_de_manhhao_hoshi_HoshiDicts_lookup(JNIEnv* env,
   } catch (...) {
     return new_lookup_result_array(env, {});
   }
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_de_manhhao_hoshi_HoshiDicts_queryKanji(JNIEnv* env,
+                                            jobject,
+                                            jlong session,
+                                            jstring character) {
+  auto* obj = reinterpret_cast<LookupContext*>(session);
+  const std::string text = jstring_to_string(env, character);
+  if (obj == nullptr || text.empty()) {
+    return new_kanji_result(env, KanjiResult{text, {}});
+  }
+  std::lock_guard<std::mutex> lock(obj->mutex);
+  return new_kanji_result(env, obj->query.query_kanji(text));
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL

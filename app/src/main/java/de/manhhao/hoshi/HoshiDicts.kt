@@ -22,9 +22,30 @@ class FrequencyEntry(
     val frequencies: Array<Frequency>,
 )
 
+/** 单条音调数据，字段与上游 hoshidicts 的 `Pitch` 一一对应。 */
+class Pitch(
+    val position: Int,
+    val pattern: String,
+    val nasal: IntArray,
+    val devoice: IntArray,
+)
+
 class PitchEntry(
     val dictName: String,
-    val pitchPositions: IntArray,
+    val pitches: Array<Pitch>,
+    val transcriptions: Array<String>,
+)
+
+class KanjiEntry(
+    val dictName: String,
+    val onyomi: String,
+    val kunyomi: String,
+    val definitions: Array<String>,
+)
+
+class KanjiResult(
+    val character: String,
+    val entries: Array<KanjiEntry>,
 )
 
 class TermResult(
@@ -58,9 +79,11 @@ object HoshiDicts {
         termPaths: Array<String>,
         freqPaths: Array<String>,
         pitchPaths: Array<String>,
+        kanjiPaths: Array<String>,
     )
 
     external fun lookup(session: Long, text: String, maxResults: Int, scanLength: Int): Array<LookupResult>
+    external fun queryKanji(session: Long, character: String): KanjiResult
     external fun getStyles(session: Long): Array<DictionaryStyle>
     external fun getMediaFile(session: Long, dictName: String, mediaPath: String): ByteArray?
 }

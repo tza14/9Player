@@ -310,7 +310,6 @@
     <string name="status_restore_books_failed_count">恢復書籍時有 %1$d 本失敗。</string>
     <string name="status_restore_book_failed">恢復書籍失敗：%1$s</string>
     <string name="status_restore_bookshelf_failed">恢復書架失敗。</string>
-    <string name="status_duplicate_dictionary">該辭典已匯入，請勿重複匯入。</string>
     <string name="status_duplicate_dictionary_detected">偵測到重複辭典：%1$s</string>
     <string name="error_anki_not_installed">未安裝 AnkiDroid。</string>
     <string name="error_anki_api_unavailable">已安裝 AnkiDroid，但目前無法使用其 API。請先打開一次 AnkiDroid，必要時啟用 API 後再重試。</string>

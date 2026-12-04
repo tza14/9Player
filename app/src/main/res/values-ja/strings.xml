@@ -313,7 +313,6 @@
     <string name="status_restore_books_failed_count">%1$d 冊の復元に失敗しました。</string>
     <string name="status_restore_book_failed">書籍の復元に失敗しました：%1$s</string>
     <string name="status_restore_bookshelf_failed">本棚の復元に失敗しました。</string>
-    <string name="status_duplicate_dictionary">この辞書は既にインポートされています。重複インポートしないでください。</string>
     <string name="status_duplicate_dictionary_detected">重複辞書を検出しました：%1$s</string>
     <string name="error_anki_not_installed">AnkiDroid がインストールされていません。</string>
     <string name="error_anki_api_unavailable">AnkiDroid はインストールされていますが、API を利用できません。AnkiDroid を一度開き、必要なら API を有効にしてから再試行してください。</string>

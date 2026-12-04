@@ -5,6 +5,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,7 +97,8 @@ class DictionaryUiStoreTest {
         )
         try {
             dictionaryDir.mkdirs()
-            listOf("blobs.bin", "info.json", "offsets.bin", "hash.mph", "media_index.bin")
+            // 1.7.x 导入的 v3 目录：当前布局 + 旧媒体索引（没有 media.idx）。
+            listOf("index.json", "hash.table", "blobs.bin", ".hoshidicts_3", "media_index.bin")
                 .forEach { File(dictionaryDir, it).writeBytes(byteArrayOf(1)) }
 
             val item = buildCombinedDictionaryItems(
@@ -105,6 +107,28 @@ class DictionaryUiStoreTest {
             ).single()
 
             assertTrue(item.usesLegacyMediaFormat)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyDictionaryDirectoriesAreNoLongerLoaded() {
+        val filesDir = Files.createTempDirectory("dictionary-ui-store-legacy").toFile()
+        val context = object : ContextWrapper(null) {
+            override fun getFilesDir(): File = filesDir
+        }
+        val dictionaryDir = File(
+            filesDir,
+            "dictionary_entry_store/legacy/hoshidicts/Term/Legacy Dictionary",
+        )
+        try {
+            dictionaryDir.mkdirs()
+            // v1.6.15 及更早的布局：没有 index.json / hash.table，已不再支持。
+            listOf("blobs.bin", "info.json", "offsets.bin", "hash.mph")
+                .forEach { File(dictionaryDir, it).writeBytes(byteArrayOf(1)) }
+
+            assertNull(loadDictionaryFromStorage(context, "legacy"))
         } finally {
             filesDir.deleteRecursively()
         }

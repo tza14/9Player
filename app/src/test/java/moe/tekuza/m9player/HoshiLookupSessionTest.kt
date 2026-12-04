@@ -4,6 +4,7 @@ import de.manhhao.hoshi.Frequency
 import de.manhhao.hoshi.FrequencyEntry
 import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.Pitch
 import de.manhhao.hoshi.PitchEntry
 import de.manhhao.hoshi.TermResult
 import org.junit.Assert.assertEquals
@@ -74,6 +75,7 @@ class HoshiLookupSessionTest {
 
     private fun pitch(dictionary: String) = PitchEntry(
         dictName = dictionary,
-        pitchPositions = intArrayOf(1),
+        pitches = arrayOf(Pitch(position = 1, pattern = "", nasal = intArrayOf(), devoice = intArrayOf())),
+        transcriptions = emptyArray(),
     )
 }

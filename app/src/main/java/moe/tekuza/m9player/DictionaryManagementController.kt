@@ -53,7 +53,8 @@ internal class DictionaryManagementController(
                 if (cached != null) {
                     ref.copy(
                         name = cached.name.ifBlank { ref.name },
-                        dictionaryType = cached.dictionaryType
+                        dictionaryType = cached.dictionaryType,
+                        types = cached.types.ifEmpty { ref.types }
                     ) to cached
                 } else {
                     withContext(Dispatchers.IO) {
@@ -185,6 +186,7 @@ internal class DictionaryManagementController(
             var nextLoadedDictionaries = loadedDictionaries
             var nextDictionaryRefs = dictionaryRefs
             val importErrors = mutableListOf<String>()
+            var anyImportSucceeded = false
             val importTargets = selectedUris.filter { uri ->
                 queryDisplayName(contentResolver, uri).lowercase(Locale.US).endsWith(".zip")
             }
@@ -199,10 +201,6 @@ internal class DictionaryManagementController(
                 keepReadPermission(context, uri)
                 val displayName = queryDisplayName(contentResolver, uri)
                 val uriValue = uri.toString()
-                if (nextDictionaryRefs.any { it.uri == uriValue }) {
-                    importErrors += context.getString(R.string.status_duplicate_dictionary)
-                    return@forEachIndexed
-                }
                 val cacheKey = buildDictionaryCacheKey(uriValue, displayName)
 
                 updateDictionaryProgress(
@@ -244,20 +242,40 @@ internal class DictionaryManagementController(
                     return@forEachIndexed
                 }
 
-                val duplicateByLoadedDictionary = nextLoadedDictionaries.any {
-                    it.name.equals(parsedDictionary.name, ignoreCase = true) &&
-                        it.entryCount > 0 &&
-                        parsedDictionary.entryCount > 0 &&
-                        it.entryCount == parsedDictionary.entryCount
+                val replacedRefs = nextDictionaryRefs.filter { ref ->
+                    ref.uri == uriValue ||
+                        (
+                            ref.name.equals(parsedDictionary.name, ignoreCase = true) &&
+                                ref.dictionaryType == parsedDictionary.dictionaryType
+                            )
                 }
-                if (duplicateByLoadedDictionary) {
-                    parsedDictionary.cacheKey
-                        .takeIf { it.isNotBlank() }
-                        ?.let { key ->
-                            scope.launch(Dispatchers.IO) { deleteDictionaryStorage(context, key) }
+                if (replacedRefs.isNotEmpty()) {
+                    val replacedKeys = replacedRefs.mapNotNull { it.cacheKey }.toSet()
+                    nextDictionaryRefs = nextDictionaryRefs.filterNot { it in replacedRefs }
+                    nextLoadedDictionaries = nextLoadedDictionaries.filterNot {
+                        it.cacheKey in replacedKeys
+                    }
+                    replacedKeys
+                        .filter { it != parsedDictionary.cacheKey }
+                        .forEach { oldKey ->
+                            withContext(Dispatchers.IO) { deleteDictionaryStorage(context, oldKey) }
                         }
-                    importErrors += context.getString(R.string.status_duplicate_dictionary_detected, parsedDictionary.name)
-                    return@forEachIndexed
+                } else {
+                    val duplicateByLoadedDictionary = nextLoadedDictionaries.any {
+                        it.name.equals(parsedDictionary.name, ignoreCase = true) &&
+                            it.entryCount > 0 &&
+                            parsedDictionary.entryCount > 0 &&
+                            it.entryCount == parsedDictionary.entryCount
+                    }
+                    if (duplicateByLoadedDictionary) {
+                        parsedDictionary.cacheKey
+                            .takeIf { it.isNotBlank() }
+                            ?.let { key ->
+                                withContext(Dispatchers.IO) { deleteDictionaryStorage(context, key) }
+                            }
+                        importErrors += context.getString(R.string.status_duplicate_dictionary_detected, parsedDictionary.name)
+                        return@forEachIndexed
+                    }
                 }
 
                 nextLoadedDictionaries = nextLoadedDictionaries + parsedDictionary
@@ -266,14 +284,18 @@ internal class DictionaryManagementController(
                     name = parsedDictionary.name.ifBlank { displayName },
                     cacheKey = cacheKey,
                     dictionaryType = parsedDictionary.dictionaryType,
+                    types = parsedDictionary.types,
                     enabled = true
                 )).distinctBy { it.uri }
+                anyImportSucceeded = true
             }
 
             val hadDictionaryListChange = nextDictionaryRefs != dictionaryRefs
             loadedDictionaries = nextLoadedDictionaries
             dictionaryRefs = nextDictionaryRefs
-            if (hadDictionaryListChange) {
+            // 同名同类型重导会覆盖同一份磁盘目录而 refs 完全不变：只要有一本导入成功，
+            // 就必须让查词会话失效（否则会话仍指向被替换的旧目录，查词静默返回空）。
+            if (hadDictionaryListChange || anyImportSucceeded) {
                 onLookupDataChanged()
             }
             onPersistDictionaryRefs(dictionaryRefs)
