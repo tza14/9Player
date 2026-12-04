@@ -82,6 +82,8 @@ internal class ManualReorderState {
         fingerAt: Offset,
         items: List<ReorderItem>,
         itemGapPx: Float,
+        horizontalCrossSectionSplit: Boolean = false,
+        gridColumns: Int = 1,
     ) {
         val id = draggingId ?: return
         finger = fingerAt
@@ -92,7 +94,7 @@ internal class ManualReorderState {
             fingerAt + bounds.center - (bounds.topLeft + grabOffset)
         } ?: fingerAt
         val sourceItem = items.firstOrNull { it.id == id }
-        val sourceSectionKey = sourceItem?.sectionKey
+        val sourceSectionKey = sourceItem?.sectionKey ?: startSectionKey
         val sourceItems = if (sourceSectionKey != null) {
             items.filter { it.sectionKey == sourceSectionKey }
         } else {
@@ -125,6 +127,9 @@ internal class ManualReorderState {
         }
         val rawPlaceAfter = if (sourceIndexInTargetSection >= 0) {
             targetIndex > sourceIndexInTargetSection
+        } else if (horizontalCrossSectionSplit) {
+            targetPoint.x > targetAnchorCenter.x ||
+                (targetPoint.x == targetAnchorCenter.x && targetPoint.y > targetAnchorCenter.y)
         } else {
             targetPoint.y > targetAnchorCenter.y ||
                 (targetPoint.y == targetAnchorCenter.y && targetPoint.x > targetAnchorCenter.x)
@@ -145,12 +150,13 @@ internal class ManualReorderState {
         displacement = buildDisplacement(
             items = items,
             sourceId = id,
-            sourceSectionKey = sourceItem?.sectionKey,
+            sourceSectionKey = sourceSectionKey,
             sourceIndex = startIndex,
             targetSectionKey = target.sectionKey,
             targetIndex = targetIndex,
             placeAfter = targetPlaceAfter,
             itemGapPx = itemGapPx,
+            gridColumns = gridColumns,
         )
         reorderLog {
             "target id=$id section=${target.sectionKey} target=${target.id} " +
@@ -216,11 +222,16 @@ internal class ManualReorderState {
         targetIndex: Int,
         placeAfter: Boolean,
         itemGapPx: Float,
+        gridColumns: Int,
     ): Map<String, Offset> {
         if (sourceSectionKey == null || sourceIndex < 0 || targetIndex < 0) {
             return emptyMap()
         }
-        val sourceItem = items.firstOrNull { it.id == sourceId } ?: return emptyMap()
+        // 源 section 滚出 LazyColumn 被回收后，items 里可能暂时没有 sourceItem；
+        // 用起拖时保存的 bounds 占位即可继续计算目标 section 的让位。
+        val sourceItem = items.firstOrNull { it.id == sourceId }
+            ?: startBounds?.let { ReorderItem(sourceId, sourceSectionKey, it) }
+            ?: return emptyMap()
         val result = mutableMapOf<String, Offset>()
         val targetItems = items.filter { it.sectionKey == targetSectionKey }
         if (targetItems.isEmpty()) return emptyMap()
@@ -231,12 +242,12 @@ internal class ManualReorderState {
             val targetFinal = targetItems.toMutableList().apply {
                 add(insertIndex, sourceItem)
             }
-            mapToFinalSlots(targetItems, targetFinal, sourceId, itemGapPx, result)
+            mapToFinalSlots(targetItems, targetFinal, sourceId, itemGapPx, gridColumns, result)
 
             val sourceItems = items.filter { it.sectionKey == sourceSectionKey }
             if (closeSourceGap) {
                 val sourceFinal = sourceItems.filterNot { it.id == sourceId }
-                mapToFinalSlots(sourceItems, sourceFinal, sourceId, itemGapPx, result)
+                mapToFinalSlots(sourceItems, sourceFinal, sourceId, itemGapPx, gridColumns, result)
             }
             return result
         }
@@ -246,7 +257,7 @@ internal class ManualReorderState {
         val insertIndex = (baseTargetIndex + if (placeAfter) 1 else 0)
             .coerceIn(0, base.size)
         val finalOrder = base.toMutableList().apply { add(insertIndex, sourceItem) }
-        mapToFinalSlots(targetItems, finalOrder, sourceId, itemGapPx, result)
+        mapToFinalSlots(targetItems, finalOrder, sourceId, itemGapPx, gridColumns, result)
         return result
     }
 
@@ -255,13 +266,14 @@ internal class ManualReorderState {
         finalOrder: List<ReorderItem>,
         sourceId: String,
         itemGapPx: Float,
+        gridColumns: Int,
         result: MutableMap<String, Offset>,
     ) {
         val finalIndexById = finalOrder.withIndex().associate { it.value.id to it.index }
         for (item in sectionItems) {
             if (item.id == sourceId) continue
             val newIndex = finalIndexById[item.id] ?: continue
-            val slot = sectionSlotTopLeft(sectionItems, newIndex, itemGapPx)
+            val slot = sectionSlotTopLeft(sectionItems, newIndex, itemGapPx, gridColumns)
             val delta = slot - item.bounds.topLeft
             if (delta != Offset.Zero) {
                 result[item.id] = delta
@@ -273,14 +285,23 @@ internal class ManualReorderState {
         sectionItems: List<ReorderItem>,
         index: Int,
         itemGapPx: Float,
+        gridColumns: Int,
     ): Offset {
         if (index < sectionItems.size) {
             return sectionItems[index].bounds.topLeft
         }
-        // 追加到末尾时没有“下一张卡”的槽位可用。下一行左列是安全的
-        // 虚拟槽位；右列卡片会自然左移一格，不会竖着掉。
         val last = sectionItems.last().bounds
         val firstLeft = sectionItems.first().bounds.left
+        // 多列网格且新槽位不在行首（例如奇数本书的末尾）时，虚拟槽位在同行右侧一列，
+        // 避免最后一张卡竖着往下掉一行并撑开多余空白。
+        if (gridColumns > 1 && index % gridColumns != 0) {
+            val colStep = if (sectionItems.size >= 2) {
+                sectionItems[1].bounds.left - firstLeft
+            } else {
+                last.width + itemGapPx
+            }
+            return Offset(last.left + colStep, last.top)
+        }
         return Offset(firstLeft, last.bottom + itemGapPx)
     }
 }

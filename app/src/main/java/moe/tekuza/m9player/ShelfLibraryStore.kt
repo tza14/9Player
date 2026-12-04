@@ -132,6 +132,58 @@ internal fun normalizedShelfBookIds(
     }
 }
 
+/** 书架库中「未分类」分组的固定 key，可与命名书架一起参与手动排序。 */
+internal const val UNSHELVED_SECTION_KEY = "__uncategorized__"
+
+/** 书架分段顺序：保留已有顺序，删掉失效 id，漏掉的书架按 shelves 顺序补入，未分类默认补到末尾。 */
+internal fun reconcileShelfSectionOrder(
+    order: List<String>,
+    shelves: List<BookShelf>
+): List<String> {
+    val validShelfIds = shelves.mapTo(mutableSetOf()) { it.id }
+    val seen = mutableSetOf<String>()
+    val result = mutableListOf<String>()
+    order.forEach { key ->
+        if ((key == UNSHELVED_SECTION_KEY || key in validShelfIds) && seen.add(key)) {
+            result += key
+        }
+    }
+    shelves.forEach { shelf ->
+        if (seen.add(shelf.id)) result += shelf.id
+    }
+    if (seen.add(UNSHELVED_SECTION_KEY)) {
+        result += UNSHELVED_SECTION_KEY
+    }
+    return result
+}
+
+/**
+ * 书架库中手动拖动书架条（含「未分类」）后的重排：
+ * 返回更新后的命名书架列表（保持相对顺序一致）和完整的分段顺序。
+ */
+internal fun moveShelfSectionInOrder(
+    order: List<String>,
+    shelves: List<BookShelf>,
+    sourceKey: String,
+    targetKey: String,
+    placeAfter: Boolean
+): Pair<List<BookShelf>, List<String>> {
+    val current = reconcileShelfSectionOrder(order, shelves).toMutableList()
+    if (sourceKey == targetKey) return shelves to current
+    val fromIndex = current.indexOf(sourceKey)
+    if (fromIndex < 0) return shelves to current
+    val moving = current.removeAt(fromIndex)
+    val targetIndex = current.indexOf(targetKey)
+    if (targetIndex < 0) return shelves to reconcileShelfSectionOrder(order, shelves)
+    current.add(
+        (targetIndex + if (placeAfter) 1 else 0).coerceIn(0, current.size),
+        moving
+    )
+    val shelfById = shelves.associateBy { it.id }
+    val nextShelves = current.mapNotNull { shelfById[it] }
+    return nextShelves to current
+}
+
 /** 书架库自己的手动顺序：保留已有顺序，删掉失效 id，再把漏掉的书按主页顺序补到末尾。 */
 internal fun reconcileShelfLibraryOrder(
     order: List<String>,

@@ -164,4 +164,35 @@ class ShelfLibraryTest {
         assertEquals(ShelfNameValidation.Duplicate, validateShelfName("未分类", listOf(fiction)))
         assertFalse(validateShelfName("新书架", listOf(fiction)) == ShelfNameValidation.Blank)
     }
+
+    @Test
+    fun moveShelfSectionOrderAllowsDraggingUncategorizedAndNamedShelves() {
+        val shelves = listOf(fiction, nonfiction)
+        assertEquals(
+            listOf("fiction", "nonfiction", UNSHELVED_SECTION_KEY),
+            reconcileShelfSectionOrder(emptyList(), shelves)
+        )
+
+        // 把「未分类」拖到最前面
+        val (shelves1, order1) = moveShelfSectionInOrder(
+            order = emptyList(),
+            shelves = shelves,
+            sourceKey = UNSHELVED_SECTION_KEY,
+            targetKey = "fiction",
+            placeAfter = false
+        )
+        assertEquals(listOf(UNSHELVED_SECTION_KEY, "fiction", "nonfiction"), order1)
+        assertEquals(listOf("fiction", "nonfiction"), shelves1.map { it.id })
+
+        // 把 nonfiction 拖到 fiction 前面
+        val (shelves2, order2) = moveShelfSectionInOrder(
+            order = order1,
+            shelves = shelves1,
+            sourceKey = "nonfiction",
+            targetKey = "fiction",
+            placeAfter = false
+        )
+        assertEquals(listOf(UNSHELVED_SECTION_KEY, "nonfiction", "fiction"), order2)
+        assertEquals(listOf("nonfiction", "fiction"), shelves2.map { it.id })
+    }
 }

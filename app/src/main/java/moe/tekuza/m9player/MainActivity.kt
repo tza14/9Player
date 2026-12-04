@@ -641,13 +641,14 @@ internal fun homeSortLabelRes(sort: HomeLibrarySort): Int = when (sort) {
     HomeLibrarySort.MANUAL -> R.string.home_sort_manual
 }
 
-// 拖拽让位弹簧动画：目标为 0 时自动回到原位（松手落位/取消后平滑归位）。
+// 拖拽让位弹簧动画：返回 State，在 graphicsLayer 绘制阶段读取，避免动画期间每帧重组。
 @Composable
-private fun animateDragDisplacement(target: Offset): Offset = animateOffsetAsState(
-    targetValue = target,
-    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-    label = "shelfDragDisplacement"
-).value
+private fun animateDragDisplacementState(target: Offset): androidx.compose.runtime.State<Offset> =
+    animateOffsetAsState(
+        targetValue = target,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "shelfDragDisplacement"
+    )
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -725,6 +726,8 @@ private fun ReaderSyncScreen() {
     var shelves by remember { mutableStateOf<List<BookShelf>>(emptyList()) }
     // 书架库自己的手动顺序，和主页 readerBooks 顺序分开。
     var shelfLibraryOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 书架分段显示顺序（含「未分类」）。
+    var shelfSectionOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var showShelfSettings by rememberSaveable { mutableStateOf(false) }
     var activeShelfId by remember { mutableStateOf<String?>(null) }
     var collapsedShelfIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1070,6 +1073,7 @@ private fun ReaderSyncScreen() {
                                         shelfLibraryCoverAspect = shelfLibraryCoverAspect.name,
                                         shelfLibrarySort = shelfLibrarySort.name,
                                         shelfLibraryOrder = shelfLibraryOrder,
+                                        shelfSectionOrder = reconcileShelfSectionOrder(shelfSectionOrder, shelves),
                                         dictionaries = dictionaryRefs,
                                         shelves = normalizedShelfBookIds(
                                             shelves = shelves,
@@ -1260,6 +1264,10 @@ private fun ReaderSyncScreen() {
         if (effectiveLibraryOrder != shelfLibraryOrder) {
             shelfLibraryOrder = effectiveLibraryOrder
         }
+        val effectiveSectionOrder = reconcileShelfSectionOrder(shelfSectionOrder, shelves)
+        if (effectiveSectionOrder != shelfSectionOrder) {
+            shelfSectionOrder = effectiveSectionOrder
+        }
         val previous = loadPersistedImports(context)
         val previousByBookKey = previous.books.associateBy { persistedBookImportKey(it) }
         val persistedBooks = readerBooks.map { book ->
@@ -1326,6 +1334,7 @@ private fun ReaderSyncScreen() {
                 shelfLibraryCoverAspect = shelfLibraryCoverAspect.name,
                 shelfLibrarySort = shelfLibrarySort.name,
                 shelfLibraryOrder = effectiveLibraryOrder,
+                shelfSectionOrder = effectiveSectionOrder,
                 dictionaries = dictionaryRefsOverride,
                 shelves = normalizedShelfBookIds(
                     shelves = shelves,
@@ -1461,7 +1470,7 @@ private fun ReaderSyncScreen() {
     }
 
     fun toggleShelfCollapsed(shelfKey: String) {
-        activeShelfId = if (shelfKey == "__uncategorized__") null else shelfKey
+        activeShelfId = if (shelfKey == UNSHELVED_SECTION_KEY) null else shelfKey
         collapsedShelfIds = if (shelfKey in collapsedShelfIds) {
             collapsedShelfIds - shelfKey
         } else {
@@ -1492,29 +1501,29 @@ private fun ReaderSyncScreen() {
 
     fun moveShelfBy(id: String, delta: Int) {
         val index = shelves.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val next = moveShelfTo(shelves, index, index + delta) ?: return
-        persistShelves(next)
+        if (index < 0 || delta == 0) return
+        val targetShelf = shelves.getOrNull(index + delta) ?: return
+        val (nextShelves, nextOrder) = moveShelfSectionInOrder(
+            order = shelfSectionOrder,
+            shelves = shelves,
+            sourceKey = id,
+            targetKey = targetShelf.id,
+            placeAfter = delta > 0
+        )
+        shelfSectionOrder = nextOrder
+        persistShelves(nextShelves)
     }
 
-    fun moveShelfInManualOrder(shelfId: String, targetShelfId: String?, placeAfter: Boolean) {
-        if (shelfId == targetShelfId) return
-        val fromIndex = shelves.indexOfFirst { it.id == shelfId }
-        if (fromIndex < 0) return
-        val next = shelves.toMutableList()
-        val moving = next.removeAt(fromIndex)
-        if (targetShelfId == null) {
-            // 未分类固定在所有书架之后；拖到它上面就是移到书架列表末尾。
-            next.add(moving)
-        } else {
-            val targetIndex = next.indexOfFirst { it.id == targetShelfId }
-            if (targetIndex < 0) return
-            next.add(
-                (targetIndex + if (placeAfter) 1 else 0).coerceIn(0, next.size),
-                moving,
-            )
-        }
-        persistShelves(next)
+    fun moveShelfInManualOrder(sourceKey: String, targetKey: String, placeAfter: Boolean) {
+        val (nextShelves, nextOrder) = moveShelfSectionInOrder(
+            order = shelfSectionOrder,
+            shelves = shelves,
+            sourceKey = sourceKey,
+            targetKey = targetKey,
+            placeAfter = placeAfter,
+        )
+        shelfSectionOrder = nextOrder
+        persistShelves(nextShelves)
     }
 
     fun moveSelectedBooksToShelf(targetShelfId: String?) {
@@ -2474,6 +2483,7 @@ private fun ReaderSyncScreen() {
         shelfLibraryEnabled = loadShelfLibraryEnabled(context)
         shelves = persisted.shelves
         shelfLibraryOrder = persisted.shelfLibraryOrder
+        shelfSectionOrder = persisted.shelfSectionOrder
         autoMoveToAudiobookFolder = persisted.autoMoveToAudiobookFolder
         keepSourceFilesWhenAutoMove = persisted.keepSourceFilesWhenAutoMove
         importOnboardingCompleted = persisted.importOnboardingCompleted
@@ -4261,6 +4271,7 @@ private fun ReaderSyncScreen() {
                         coverAspect = shelfLibraryCoverAspect,
                         sort = shelfLibrarySort,
                         manualOrder = shelfLibraryOrder,
+                        sectionOrder = shelfSectionOrder,
                         view = shelfLibraryView,
                         coverFocusEditMode = shelfLibraryCoverFocusEditMode,
                         collapsedShelfIds = collapsedShelfIds,
@@ -4488,23 +4499,15 @@ private fun ReaderSyncScreen() {
                     }
                 }
 
-                fun Modifier.dragVisual(bookId: String): Modifier {
-                    if (manualReorder.draggingId != bookId) return this
-                    val bounds = shelfCardBounds[bookId] ?: return this
-                    val translation = manualReorder.translationFor(bookId, bounds)
-                    return this.graphicsLayer {
-                        translationX = translation.x
-                        translationY = translation.y
-                        alpha = 0.92f
-                    }
-                }
-
                 // 书架(FlowRow)/列表两视图共用的书籍卡片交互链：
-                // 置顶 + 点击/长按 + 内容坐标槽位记录 + 手动排序拖拽 + 拖影跟手 + 让位动画偏移。
-                // 顺序敏感，勿重排：槽位记录(onGloballyPositioned)必须在视觉 offset 外层，
-                // 否则矩形被位移污染；dragVisual 布局期跟手与心跳同相。sizing(.width/.fillMaxWidth)
-                // 由调用方放在链首。
-                fun Modifier.manualReorderCardChain(book: ReaderBook, dispAnim: Offset): Modifier =
+                // 置顶 + 点击/长按 + 内容坐标槽位记录 + 手动排序拖拽 + GPU 层跟手/让位偏移。
+                // 顺序敏感，勿重排：槽位记录(onGloballyPositioned)必须在视觉位移外层，
+                // 否则矩形被位移污染；finger 与 dispAnimState 均在 graphicsLayer 绘制阶段读取，
+                // 避免拖动和弹簧动画期间每帧触发整页重组，同时预热硬件层避免首次起拖卡顿。
+                fun Modifier.manualReorderCardChain(
+                    book: ReaderBook,
+                    dispAnimState: androidx.compose.runtime.State<Offset>
+                ): Modifier =
                     this
                         .zIndex(if (draggingBookId == book.id) 1f else 0f)
                         .combinedClickable(
@@ -4540,12 +4543,18 @@ private fun ReaderSyncScreen() {
                             }
                         }
                         .manualReorderDrag(book.id) { requestRenameBook(book) }
-                        .dragVisual(book.id)
-                        .offset {
-                            IntOffset(
-                                dispAnim.x.roundToInt(),
-                                dispAnim.y.roundToInt()
-                            )
+                        .graphicsLayer {
+                            val dragging = manualReorder.draggingId == book.id
+                            val translation = if (dragging) {
+                                shelfCardBounds[book.id]?.let { bounds ->
+                                    manualReorder.translationFor(book.id, bounds)
+                                } ?: Offset.Zero
+                            } else {
+                                dispAnimState.value
+                            }
+                            translationX = translation.x
+                            translationY = translation.y
+                            alpha = if (dragging) 0.92f else 1f
                         }
 
                 Row(
@@ -4684,11 +4693,11 @@ private fun ReaderSyncScreen() {
                                 val playbackPercent = playbackSnapshot?.progressPercent ?: 0
                                 // 拖拽让位：本卡片被让位时的弹簧位移动画（目标由 dragDisplacementMap 驱动）
                                 val dispTarget = dragDisplacementMap[book.id] ?: Offset.Zero
-                                val dispAnim = animateDragDisplacement(dispTarget)
+                                val dispAnimState = animateDragDisplacementState(dispTarget)
                                 Card(
                                     modifier = Modifier
                                         .width(shelfCardWidth)
-                                        .manualReorderCardChain(book, dispAnim),
+                                        .manualReorderCardChain(book, dispAnimState),
                                     colors = CardDefaults.cardColors(
                                         containerColor = Color.Transparent
                                     )
@@ -4868,11 +4877,11 @@ private fun ReaderSyncScreen() {
                                 displayCover?.source == ReaderBookCoverSource.AUDIO
                         // 拖拽让位：本卡片被让位时的弹簧位移动画（目标由 dragDisplacementMap 驱动）
                         val dispTarget = dragDisplacementMap[book.id] ?: Offset.Zero
-                        val dispAnim = animateDragDisplacement(dispTarget)
+                        val dispAnimState = animateDragDisplacementState(dispTarget)
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .manualReorderCardChain(book, dispAnim),
+                                .manualReorderCardChain(book, dispAnimState),
                             colors = CardDefaults.cardColors(containerColor = hoshiCardBackgroundColor())
                         ) {
                             Box(modifier = Modifier.fillMaxWidth()) {

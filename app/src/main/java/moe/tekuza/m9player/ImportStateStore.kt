@@ -68,7 +68,9 @@ internal data class PersistedImports(
     val dictionaries: List<PersistedDictionaryRef>,
     val shelves: List<BookShelf> = emptyList(),
     /** 书架库独立的手动顺序；不影响主页的 readerBooks 顺序。 */
-    val shelfLibraryOrder: List<String> = emptyList()
+    val shelfLibraryOrder: List<String> = emptyList(),
+    /** 书架分段显示顺序（含未分类 UNSHELVED_SECTION_KEY）。 */
+    val shelfSectionOrder: List<String> = emptyList()
 )
 
 private const val PREFS_NAME = "reader_sync_imports"
@@ -227,6 +229,18 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
             shelfLibraryOrder += bookId
         }
     }
+    val validShelfIds = shelves.mapTo(mutableSetOf()) { it.id }
+    val shelfSectionOrder = mutableListOf<String>()
+    val sectionOrderArray = obj.optJSONArray("shelfSectionOrder") ?: JSONArray()
+    for (i in 0 until sectionOrderArray.length()) {
+        val key = sectionOrderArray.optString(i).trim()
+        if (
+            (key == UNSHELVED_SECTION_KEY || key in validShelfIds) &&
+            key !in shelfSectionOrder
+        ) {
+            shelfSectionOrder += key
+        }
+    }
 
     return PersistedImports(
         audioUri = obj.optString("audioUri").trim().ifBlank { null },
@@ -248,7 +262,8 @@ internal fun loadPersistedImports(context: Context): PersistedImports {
         shelfLibrarySort = obj.optString("shelfLibrarySort").trim().ifBlank { "RECENT" },
         dictionaries = dictionaries,
         shelves = shelves,
-        shelfLibraryOrder = shelfLibraryOrder
+        shelfLibraryOrder = shelfLibraryOrder,
+        shelfSectionOrder = shelfSectionOrder
     )
 }
 
@@ -324,6 +339,12 @@ internal fun savePersistedImports(context: Context, state: PersistedImports) {
             "shelfLibraryOrder",
             JSONArray().apply {
                 state.shelfLibraryOrder.forEach { bookId -> put(bookId) }
+            }
+        )
+        put(
+            "shelfSectionOrder",
+            JSONArray().apply {
+                state.shelfSectionOrder.forEach { key -> put(key) }
             }
         )
         put(
