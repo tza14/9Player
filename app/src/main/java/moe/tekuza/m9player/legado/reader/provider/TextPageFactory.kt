@@ -24,6 +24,14 @@ internal fun String.readerCharCount(fromIndex: Int = 0, toIndex: Int = length): 
     return count
 }
 
+internal fun shouldReserveBookRubySpace(document: EbookDocument, showRubyText: Boolean): Boolean {
+    val hasEmphasis = document.chapters.any { chapter ->
+        chapter.styleSpans.any { it.emphasisMark.isNotEmpty() }
+    }
+    if (hasEmphasis) return true
+    return showRubyText && document.chapters.any { it.rubySpans.isNotEmpty() }
+}
+
 internal class TextPageFactory(
     private val config: M9ReadBookConfig,
     private val emptyPageText: String,
@@ -44,8 +52,9 @@ internal class TextPageFactory(
         contentHeightPx: Int,
         firstPageReservePx: Float = 0f
     ): List<TextPage> {
-        val chapters = document.chapters.mapIndexed { index, chapter ->
-            layoutChapter(document, index, contentWidthPx, contentHeightPx, firstPageReservePx)
+        val reserveRubySpace = shouldReserveBookRubySpace(document, config.showRubyText)
+        val chapters = document.chapters.mapIndexed { index, _ ->
+            layoutChapter(document, index, contentWidthPx, contentHeightPx, firstPageReservePx, reserveRubySpace)
         }
         val allPages = chapters.flatMap { it.pages }.ifEmpty {
             listOf(
@@ -81,8 +90,9 @@ internal class TextPageFactory(
         firstPageReservePx: Float = 0f
     ): List<TextPage> {
         val safeIndex = chapterIndex.coerceIn(0, document.chapters.lastIndex.coerceAtLeast(0))
+        val reserveRubySpace = shouldReserveBookRubySpace(document, config.showRubyText)
         val pages = document.chapters.getOrNull(safeIndex)
-            ?.let { layoutChapter(document, safeIndex, contentWidthPx, contentHeightPx, firstPageReservePx).pages }
+            ?.let { layoutChapter(document, safeIndex, contentWidthPx, contentHeightPx, firstPageReservePx, reserveRubySpace).pages }
             .orEmpty()
         return assignGlobalPageNumbers(
             pages.ifEmpty {
@@ -113,9 +123,11 @@ internal class TextPageFactory(
         index: Int,
         contentWidthPx: Int,
         contentHeightPx: Int,
-        firstPageReservePx: Float
+        firstPageReservePx: Float,
+        reserveRubySpace: Boolean
     ): TextChapter {
         val chapter = document.chapters[index]
+        val effectiveIsVolume = chapter.isVolume && chapter.text.isBlank() && chapter.images.isEmpty()
         val textChapter = TextChapter(
             chapterIndex = index,
             title = chapter.title,
@@ -123,7 +135,9 @@ internal class TextPageFactory(
             chaptersSize = chapterCountOverride ?: document.chapters.size,
             images = chapter.images,
             rubySpans = if (config.showRubyText) chapter.rubySpans else emptyList(),
-            isVolume = chapter.isVolume,
+            styleSpans = chapter.styleSpans,
+            linkSpans = chapter.linkSpans,
+            isVolume = effectiveIsVolume,
             sentenceStarts = sentenceStartsByChapter[index] ?: emptySet(),
             sentenceEnds = sentenceEndsByChapter[index] ?: emptySet()
         )
@@ -146,16 +160,16 @@ internal class TextPageFactory(
         }
         val laidOut = when (config.layoutMode) {
             M9LayoutMode.HORIZONTAL -> TextChapterLayout(
-                config, contentWidthPx, contentHeightPx, reserveForLayout
+                config, contentWidthPx, contentHeightPx, reserveForLayout, reserveRubySpace
             ).layout(textChapter)
             M9LayoutMode.VERTICAL -> VerticalTextChapterLayout(
-                config, contentWidthPx, contentHeightPx, reserveForLayout
+                config, contentWidthPx, contentHeightPx, reserveForLayout, reserveRubySpace
             ).layout(textChapter)
         }
         // 每页都盖上"自己是怎么排出来的"：卷页没有行，绘制端只能靠这个标记决定标题走竖排还是横排。
         laidOut.pages.forEach { page ->
             page.layoutMode = config.layoutMode
-            if (chapter.isVolume) page.isVolume = true
+            if (effectiveIsVolume) page.isVolume = true
         }
         return laidOut
     }

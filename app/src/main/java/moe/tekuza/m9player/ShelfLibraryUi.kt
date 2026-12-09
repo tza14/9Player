@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -69,7 +70,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1485,6 +1485,13 @@ private fun ShelfBookCard(
                         .align(Alignment.BottomStart)
                         .padding(6.dp)
                 )
+                if (book.inHome) {
+                    ShelfInHomeBadge(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                    )
+                }
             }
             Row(
                 modifier = Modifier
@@ -1704,6 +1711,13 @@ private fun ShelfBookListRow(
                         .align(Alignment.BottomStart)
                         .padding(4.dp)
                 )
+                if (book.inHome) {
+                    ShelfInHomeBadge(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                    )
+                }
             }
             Column(
                 modifier = Modifier
@@ -1980,5 +1994,23 @@ internal fun ShelfSettingsPage(
         }
         Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+private fun ShelfInHomeBadge(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Home,
+            contentDescription = stringResource(R.string.shelf_in_home_badge),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .padding(4.dp)
+                .size(16.dp)
+        )
     }
 }

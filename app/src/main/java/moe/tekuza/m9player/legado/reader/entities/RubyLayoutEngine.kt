@@ -26,6 +26,20 @@ internal object RubyLayoutEngine {
         return (baseTextSize * TEXT_RATIO).coerceAtLeast(8f)
     }
 
+    /**
+     * 计算单行/单列为振假名预留的像素宽度。
+     * 按整本书维度（[reserveBookRuby]）统一预留，避免同一本书里"有注音章"与"无注音章"
+     * 翻章时行距/列距突然跳变。
+     */
+    fun resolveRubyReservePx(
+        baseTextSize: Float,
+        reserveBookRuby: Boolean,
+        hasChapterRuby: Boolean
+    ): Float {
+        if (!reserveBookRuby && !hasChapterRuby) return 0f
+        return (baseTextSize * RESERVE_RATIO).coerceAtLeast(8f)
+    }
+
     fun codePointStrings(text: String): List<String> {
         return text.codePoints()
             .toArray()

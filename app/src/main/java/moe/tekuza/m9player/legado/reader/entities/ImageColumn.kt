@@ -3,6 +3,8 @@ package moe.tekuza.m9player.legado.reader.entities
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.util.LruCache
 import moe.tekuza.m9player.decodeSampledBitmap
@@ -23,7 +25,14 @@ internal data class ImageColumn(
     override fun draw(view: ContentTextView, canvas: Canvas, line: TextLine, selected: Boolean) {
         val rect = when (line.layoutMode) {
             M9LayoutMode.HORIZONTAL -> RectF(start, line.crossStart, end, line.crossEnd)
-            M9LayoutMode.VERTICAL -> RectF(line.lineTop, start, line.lineBottom, end)
+            M9LayoutMode.VERTICAL -> {
+                val right = if (image.isInline) {
+                    (line.lineBottom - line.rubyReservePx).coerceAtLeast(line.lineTop)
+                } else {
+                    line.lineBottom
+                }
+                RectF(line.lineTop, start, right, end)
+            }
         }
         val decoded = ReaderImageBitmapCache.get(
             image = image,
@@ -39,7 +48,26 @@ internal data class ImageColumn(
             val drawHeight = imageHeight * scale
             val left = rect.left + (rect.width() - drawWidth) / 2f
             val top = rect.top + (rect.height() - drawHeight) / 2f
-            canvas.drawBitmap(decoded, null, RectF(left, top, left + drawWidth, top + drawHeight), null)
+            val bitmapPaint = if (image.isInline && decoded.hasAlpha() && isLightTextColor(view.textColor)) {
+                gaijiTintPaint.apply {
+                    colorFilter = PorterDuffColorFilter(view.textColor, PorterDuff.Mode.SRC_IN)
+                }
+            } else {
+                null
+            }
+            canvas.drawBitmap(decoded, null, RectF(left, top, left + drawWidth, top + drawHeight), bitmapPaint)
+            return
+        }
+        if (image.isInline) {
+            paint.style = Paint.Style.FILL
+            paint.color = view.textColor
+            val fallback = image.altText.ifBlank { "〓" }
+            val oldAlign = paint.textAlign
+            paint.textAlign = Paint.Align.CENTER
+            val fontMetrics = paint.fontMetrics
+            val baseline = rect.centerY() - (fontMetrics.ascent + fontMetrics.descent) / 2f
+            canvas.drawText(fallback, rect.centerX(), baseline, paint)
+            paint.textAlign = oldAlign
             return
         }
         paint.style = Paint.Style.STROKE
@@ -49,7 +77,12 @@ internal data class ImageColumn(
         val fallback = image.altText.ifBlank { "[image]" }
         val fontMetrics = paint.fontMetrics
         val baseline = rect.centerY() - (fontMetrics.ascent + fontMetrics.descent) / 2f
+        paint.textAlign = Paint.Align.LEFT
         canvas.drawText(fallback, rect.left + 8f, baseline, paint)
+    }
+
+    private companion object {
+        val gaijiTintPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     }
 
     private object ReaderImageBitmapCache {
@@ -75,4 +108,11 @@ internal data class ImageColumn(
             return decoded
         }
     }
+}
+
+internal fun isLightTextColor(color: Int): Boolean {
+    val r = (color shr 16) and 0xFF
+    val g = (color shr 8) and 0xFF
+    val b = color and 0xFF
+    return (r * 299 + g * 587 + b * 114) / 1000 > 140
 }

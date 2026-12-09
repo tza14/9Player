@@ -88,15 +88,6 @@ class ShelfLibraryTest {
     }
 
     @Test
-    fun moveShelfToReordersAndIgnoresInvalidIndexes() {
-        val shelves = listOf(fiction, nonfiction)
-        assertEquals(listOf("nonfiction", "fiction"), moveShelfTo(shelves, 0, 1)!!.map { it.id })
-        assertNull(moveShelfTo(shelves, 0, 0))
-        assertNull(moveShelfTo(shelves, -1, 0))
-        assertNull(moveShelfTo(shelves, 0, 5))
-    }
-
-    @Test
     fun normalizationDropsDeletedBooksAndRemapsChangedIds() {
         val normalized = normalizedShelfBookIds(
             shelves = listOf(fiction.copy(bookIds = listOf("a", "gone"))),

@@ -7,36 +7,33 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.TransformationResult
 import androidx.media3.transformer.Transformer
+import com.ichi2.anki.FlashCardsContract
 import com.ichi2.anki.api.AddContentApi
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.math.BigInteger
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -147,6 +144,8 @@ private val FREQUENCY_VARIABLES = setOf(
     "frequency-average-occurrence"
 )
 private val ankiPreparedExportCacheLock = Any()
+private val ankiExportSerializationLock = Any()
+private val ankiTempFileCounter = AtomicLong(0L)
 private var cachedAnkiPreparedExport: Pair<PersistedAnkiConfig, PreparedAnkiExport>? = null
 
 internal fun clearPreparedAnkiExportCache() {
@@ -234,9 +233,7 @@ internal fun prepareAnkiExport(
     val deckId = catalog.deckIds.entries
         .firstOrNull { (name, _) -> name.equals(deckName, ignoreCase = true) }
         ?.value
-        ?: runCatching { AddContentApi(context).addNewDeck(deckName) }.getOrElse { throwable ->
-            error("Anki deck resolve failed for '$deckName'. ${throwableDetail(throwable)}")
-        }
+        ?: createAnkiDeckOrThrow(AddContentApi(context), deckName)
     val prepared = PreparedAnkiExport(
         config = AnkiExportConfig(
             deckName = deckName,
@@ -258,23 +255,27 @@ internal fun exportToAnkiDroidApi(
     context: Context,
     card: MinedCard,
     config: AnkiExportConfig
-): ExportAnkiOutcome {
+): ExportAnkiOutcome = synchronized(ankiExportSerializationLock) {
     logDebug(ANKI_EXPORT_DEBUG_TAG) {
         "export start wordLength=${card.word.length} primaryDictionaryLength=${card.dictionaryName?.length ?: 0} " +
-            "glossaryByDictCount=${card.glossaryByDictionary.size} modelLength=${config.modelName.length} deckLength=${config.deckName.length}"
+            "defCount=${card.definitions.size} modelLength=${config.modelName.length} deckLength=${config.deckName.length}"
     }
     ankiAvailabilityErrorMessage(context, requirePermission = true)?.let(::error)
 
     val api = runCatching { AddContentApi(context) }.getOrElse { throwable ->
-        error("Anki API init failed. ${throwableDetail(throwable)}")
+        throw IllegalStateException("Anki API init failed. ${throwableDetail(throwable)}", throwable)
     }
     val deckId = config.deckId ?: runCatching { findOrCreateDeckId(api, config.deckName) }.getOrElse { throwable ->
-        error("Anki deck resolve failed for '${config.deckName}'. ${throwableDetail(throwable)}")
+        clearPreparedAnkiExportCache()
+        throw IllegalStateException("Anki deck resolve failed for '${config.deckName}'. ${throwableDetail(throwable)}", throwable)
     }
     val model = config.model ?: runCatching { findModel(api, config.modelName) }.getOrElse { throwable ->
-        error("Anki model resolve failed for '${config.modelName}'. ${throwableDetail(throwable)}")
+        clearPreparedAnkiExportCache()
+        throw IllegalStateException("Anki model resolve failed for '${config.modelName}'. ${throwableDetail(throwable)}", throwable)
+    } ?: run {
+        clearPreparedAnkiExportCache()
+        error("Anki model not found: ${config.modelName}")
     }
-        ?: error("Anki model not found: ${config.modelName}")
 
     val templatesByField = model.fields.associateWith { fieldName ->
         config.fieldTemplates[fieldName].orEmpty().trim()
@@ -282,6 +283,43 @@ internal fun exportToAnkiDroidApi(
     if (templatesByField.values.none { it.isNotBlank() }) {
         error("All field variables are empty. Configure at least one marker in Settings > Anki.")
     }
+
+    // 先做查重预检再转码/上传媒体，避免重复跳过时在 AnkiDroid 的 collection.media 留下孤儿文件。
+    val duplicateConfig = loadAnkiDuplicateConfig(context)
+    if (duplicateConfig.enabled && !duplicateConfig.action.equals("add", ignoreCase = true)) {
+        val firstFieldTemplate = model.fields.firstOrNull()?.let { templatesByField[it].orEmpty() }.orEmpty()
+        val firstFieldPreview = if (firstFieldTemplate.isNotBlank()) {
+            val previewVars = buildAnkiVariables(
+                context = context,
+                api = api,
+                card = card,
+                requiredMarkers = extractRequiredTemplateMarkers(listOf(firstFieldTemplate)),
+                allowMediaUpload = false
+            )
+            resolveTemplate(firstFieldTemplate, previewVars).trim()
+        } else {
+            ""
+        }
+        val duplicateKey = normalizeAnkiDuplicateKey(firstFieldPreview.ifBlank { card.word })
+        if (duplicateKey.isNotBlank()) {
+            val duplicateIds = findAnkiDuplicateNoteIds(
+                context = context,
+                api = api,
+                modelId = model.id,
+                deckId = deckId,
+                key = duplicateKey,
+                scope = duplicateConfig.scope
+            )
+            if (duplicateIds.isNotEmpty()) {
+                logDebug(ANKI_EXPORT_DEBUG_TAG) {
+                    "export duplicate hit action=${duplicateConfig.action} scope=${duplicateConfig.scope} " +
+                        "modelLength=${model.name.length} keyLength=${duplicateKey.length} hitCount=${duplicateIds.size}"
+                }
+                return@synchronized ExportAnkiOutcome.DUPLICATE_SKIPPED
+            }
+        }
+    }
+
     val requiredMarkers = extractRequiredTemplateMarkers(templatesByField.values)
 
     val variables = runCatching {
@@ -292,7 +330,7 @@ internal fun exportToAnkiDroidApi(
             requiredMarkers = requiredMarkers
         )
     }.getOrElse { throwable ->
-        error("Anki variable build failed. ${throwableDetail(throwable)}")
+        throw IllegalStateException("Anki variable build failed. ${throwableDetail(throwable)}", throwable)
     }
     logDebug(ANKI_EXPORT_DEBUG_TAG) {
         "export variables dictionaryLength=${variables["dictionary"].orEmpty().length} " +
@@ -315,7 +353,7 @@ internal fun exportToAnkiDroidApi(
             )
         }.toTypedArray()
     }.getOrElse { throwable ->
-        error("Anki field rendering failed for model '${model.name}'. ${throwableDetail(throwable)}")
+        throw IllegalStateException("Anki field rendering failed for model '${model.name}'. ${throwableDetail(throwable)}", throwable)
     }
     if (fieldValues.all { it.isBlank() }) {
         error("All rendered field values are empty. Check your field variables in Settings > Anki.")
@@ -325,35 +363,18 @@ internal fun exportToAnkiDroidApi(
     }
 
     val tags = config.tags
-    val duplicateConfig = loadAnkiDuplicateConfig(context)
-    val duplicateKey = normalizeAnkiDuplicateKey(card.word)
-    if (duplicateConfig.enabled && duplicateKey.isNotBlank()) {
-        val hasDuplicate = runCatching {
-            val duplicateNotes = api.findDuplicateNotes(model.id, listOf(duplicateKey))
-            duplicateNotes != null && duplicateNotes.size() > 0
-        }.getOrDefault(false)
-        if (hasDuplicate) {
-            logDebug(ANKI_EXPORT_DEBUG_TAG) {
-                "export duplicate hit action=${duplicateConfig.action} scope=${duplicateConfig.scope} " +
-                    "modelLength=${model.name.length} keyLength=${duplicateKey.length}"
-            }
-            when (duplicateConfig.action.lowercase(Locale.ROOT)) {
-                "add" -> Unit
-                "prevent" -> return ExportAnkiOutcome.DUPLICATE_SKIPPED
-                else -> return ExportAnkiOutcome.DUPLICATE_SKIPPED
-            }
-        }
-    }
-
     val noteId = runCatching {
         api.addNote(model.id, deckId, fieldValues, tags)
     }.getOrElse { throwable ->
-        error(
+        clearPreparedAnkiExportCache()
+        throw IllegalStateException(
             "Anki addNote failed. model=${model.name}, deck=${config.deckName}, " +
-                "fields=${model.fields.size}, tags=${tags.joinToString(",")}. ${throwableDetail(throwable)}"
+                "fields=${model.fields.size}, tags=${tags.joinToString(",")}. ${throwableDetail(throwable)}",
+            throwable
         )
     }
     if (noteId == null || noteId <= 0L) {
+        clearPreparedAnkiExportCache()
         val emptyFields = model.fields
             .zip(fieldValues.asList())
             .filter { (_, value) -> value.isBlank() }
@@ -365,15 +386,120 @@ internal fun exportToAnkiDroidApi(
         }
         error("AnkiDroid rejected the note. Check model fields and templates.$detail")
     }
-    return ExportAnkiOutcome.ADDED
+    ExportAnkiOutcome.ADDED
 }
 
 internal fun normalizeAnkiDuplicateKey(raw: String?): String {
-    val normalized = Normalizer.normalize(raw.orEmpty(), Normalizer.Form.NFKC)
+    val normalized = Normalizer.normalize(raw.orEmpty(), Normalizer.Form.NFC)
     return normalized
         .replace(ANKI_ZERO_WIDTH_REGEX, "")
         .replace(ANKI_WHITESPACE_REGEX, " ")
         .trim()
+}
+
+private val ANKI_CSUM_STYLE_REGEX = Regex("(?is)<style.*?>.*?</style>")
+private val ANKI_CSUM_SCRIPT_REGEX = Regex("(?is)<script.*?>.*?</script>")
+private val ANKI_CSUM_TAG_REGEX = Regex("<.*?>")
+private val ANKI_CSUM_IMG_REGEX = Regex("<img src=[\"']?([^\"'>]+)[\"']? ?/?>", RegexOption.IGNORE_CASE)
+private val ANKI_CSUM_ENTITY_REGEX = Regex("&#?\\w+;")
+
+internal fun ankiFirstFieldChecksum(data: String): Long {
+    // AnkiDroid 对首字段先做 NFC 归一化，再剥除 HTML 后取 SHA-1 前 8 位十六进制作为 csum。
+    val stripped = ANKI_CSUM_IMG_REGEX.replace(Normalizer.normalize(data, Normalizer.Form.NFC)) {
+        " ${it.groupValues[1]} "
+    }
+        .replace(ANKI_CSUM_STYLE_REGEX, "")
+        .replace(ANKI_CSUM_SCRIPT_REGEX, "")
+        .replace(ANKI_CSUM_TAG_REGEX, "")
+        .replace(ANKI_CSUM_ENTITY_REGEX, "")
+    return ankiSha1Hex(stripped.toByteArray(StandardCharsets.UTF_8))
+        .substring(0, 8)
+        .toLong(16)
+}
+
+internal fun ankiDuplicateNoteSelection(
+    modelId: Long,
+    checksum: Long,
+    checkAllModels: Boolean
+): String {
+    val checksumSelection = String.format(Locale.US, "%s in (%d)", FlashCardsContract.Note.CSUM, checksum)
+    return if (checkAllModels) {
+        checksumSelection
+    } else {
+        String.format(Locale.US, "%s=%d and %s", FlashCardsContract.Note.MID, modelId, checksumSelection)
+    }
+}
+
+private fun noteHasCardInDeck(context: Context, noteId: Long, deckId: Long): Boolean {
+    val noteUri = Uri.withAppendedPath(FlashCardsContract.Note.CONTENT_URI, noteId.toString())
+    val cardsUri = Uri.withAppendedPath(noteUri, "cards")
+    val cursor = context.contentResolver.query(
+        cardsUri,
+        arrayOf(FlashCardsContract.Card.DECK_ID),
+        null,
+        null,
+        null
+    ) ?: return false
+    cursor.use {
+        val deckIdIndex = it.getColumnIndex(FlashCardsContract.Card.DECK_ID)
+        if (deckIdIndex < 0) return false
+        while (it.moveToNext()) {
+            if (it.getLong(deckIdIndex) == deckId) return true
+        }
+    }
+    return false
+}
+
+private fun findAnkiDuplicateNoteIds(
+    context: Context,
+    api: AddContentApi,
+    modelId: Long,
+    deckId: Long?,
+    key: String,
+    scope: String
+): List<Long> {
+    val isAllScope = scope.equals("all", ignoreCase = true)
+    val checksum = ankiFirstFieldChecksum(key)
+    val candidateIds = if (checksum != 0L) {
+        val cursor = context.contentResolver.query(
+            FlashCardsContract.Note.CONTENT_URI_V2,
+            arrayOf(FlashCardsContract.Note._ID),
+            ankiDuplicateNoteSelection(modelId = modelId, checksum = checksum, checkAllModels = isAllScope),
+            null,
+            null
+        )
+        if (cursor != null) {
+            cursor.use {
+                buildList {
+                    val idIndex = it.getColumnIndex(FlashCardsContract.Note._ID)
+                    if (idIndex >= 0) {
+                        while (it.moveToNext()) {
+                            val id = it.getLong(idIndex)
+                            if (id > 0L) add(id)
+                        }
+                    }
+                }
+            }
+        } else {
+            // 兜底：极老版本 AnkiDroid 无 notes_v2 时回退 AddContentApi.findDuplicateNotes
+            val duplicateNotes = api.findDuplicateNotes(modelId, listOf(key))
+            val duplicateIndex = duplicateNotes?.indexOfKey(0) ?: -1
+            if (duplicateIndex < 0) {
+                emptyList()
+            } else {
+                duplicateNotes.valueAt(duplicateIndex)
+                    .orEmpty()
+                    .map { it.id }
+                    .filter { it > 0L }
+            }
+        }
+    } else {
+        emptyList()
+    }.distinct()
+
+    if (!isAllScope && deckId == null) return emptyList()
+    if (isAllScope || candidateIds.isEmpty()) return candidateIds
+    return candidateIds.filter { noteId -> noteHasCardInDeck(context, noteId, deckId!!) }
 }
 
 internal fun exportToAnkiDroidApiResult(
@@ -405,19 +531,26 @@ internal suspend fun findAnkiDuplicateNoteIdsByFirstFieldAsync(
     runCatching {
         val persisted = loadPersistedAnkiConfig(context)
         if (persisted.modelName.isBlank()) return@runCatching emptyList()
+        val duplicateConfig = loadAnkiDuplicateConfig(context)
         val api = AddContentApi(context)
         val model = findModel(api, persisted.modelName) ?: return@runCatching emptyList()
-        val duplicateNotes = api.findDuplicateNotes(model.id, listOf(key))
-        val duplicateIndex = duplicateNotes?.indexOfKey(0) ?: -1
-        if (duplicateIndex < 0) {
-            emptyList()
+        val deckId = if (duplicateConfig.scope.equals("all", ignoreCase = true)) {
+            null
         } else {
-            duplicateNotes.valueAt(duplicateIndex)
-                .orEmpty()
-                .map { it.id }
-                .filter { it > 0L }
-                .distinct()
+            val deckName = persisted.deckName.trim().ifBlank { "Default" }
+            api.getDeckList()
+                ?.entries
+                ?.firstOrNull { it.value.equals(deckName, ignoreCase = true) }
+                ?.key
         }
+        findAnkiDuplicateNoteIds(
+            context = context,
+            api = api,
+            modelId = model.id,
+            deckId = deckId,
+            key = key,
+            scope = duplicateConfig.scope
+        )
     }.getOrDefault(emptyList())
 }
 
@@ -463,8 +596,15 @@ private fun findOrCreateDeckId(api: AddContentApi, deckNameRaw: String): Long {
         ?.key
     if (existingDeckId != null) return existingDeckId
 
-    return runCatching { api.addNewDeck(deckName) }.getOrElse { throwable ->
-        error("Anki addNewDeck failed for '$deckName'. ${throwableDetail(throwable)}")
+    return createAnkiDeckOrThrow(api, deckName)
+}
+
+private fun createAnkiDeckOrThrow(api: AddContentApi, deckName: String): Long {
+    return runCatching {
+        api.addNewDeck(deckName)
+            ?: error("AnkiDroid returned null when creating deck '$deckName'.")
+    }.getOrElse { throwable ->
+        throw IllegalStateException("Anki addNewDeck failed for '$deckName'. ${throwableDetail(throwable)}", throwable)
     }
 }
 
@@ -510,7 +650,8 @@ private fun buildAnkiVariables(
     context: Context,
     api: AddContentApi,
     card: MinedCard,
-    requiredMarkers: RequiredTemplateMarkers
+    requiredMarkers: RequiredTemplateMarkers,
+    allowMediaUpload: Boolean = true
 ): Map<String, String> {
     val glossarySources = if (requiredMarkers.needsAny(CORE_GLOSSARY_VARIABLES) ||
         requiredMarkers.needsAny(SINGLE_GLOSSARY_VARIABLES) ||
@@ -599,12 +740,12 @@ private fun buildAnkiVariables(
             "singleGlossaryLen=${singleGlossaryHtml.length} singleGlossaryHasScope=${singleGlossaryHtml.contains("data-dictionary=")} " +
             "singleGlossaryNoDictLen=${singleGlossaryNoDictionary.length}"
     }
-    val cutAudio = if (requiredMarkers.needs("cut-audio")) {
+    val cutAudio = if (allowMediaUpload && requiredMarkers.needs("cut-audio")) {
         attachAudio(api, context, card).orEmpty()
     } else {
         ""
     }
-    val lookupAudio = if (requiredMarkers.needs("audio")) {
+    val lookupAudio = if (allowMediaUpload && requiredMarkers.needs("audio")) {
         attachLookupAudio(api, context, card.lookupAudioUri).orEmpty()
     } else {
         ""
@@ -922,7 +1063,7 @@ private fun addDictionaryMediaAsImageSrc(
     return addMediaAsImageInput(
         api = api,
         context = context,
-        preferredName = "hoshi_dict_${payload.bytes.contentHashCode()}.$extension"
+        preferredName = "hoshi_dict_${ankiSha1Hex(payload.bytes).take(16)}.$extension"
     ) {
         java.io.ByteArrayInputStream(payload.bytes)
     }
@@ -956,9 +1097,10 @@ private fun addMediaAsImageInput(
             }
             return try {
                 val mediaTag = runCatching {
-                    api.addMediaFromUri(uri, preferredName, "image")
-                }.getOrNull().orEmpty()
-                parseImageSrcFromAnkiTag(mediaTag).ifBlank { preferredName }
+                    api.addMediaFromUri(uri, ankiPreferredMediaName(preferredName), "image")
+                }.getOrNull()
+                if (mediaTag.isNullOrBlank()) return null
+                parseImageSrcFromAnkiTag(mediaTag).takeIf { it.isNotBlank() }
             } finally {
                 if (grantPermission && uri.scheme.equals("content", ignoreCase = true)) {
                     runCatching { context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -1077,31 +1219,6 @@ private data class MinedCardGlossarySource(
 )
 
 private fun buildMinedCardGlossarySources(card: MinedCard): List<MinedCardGlossarySource> {
-    val mapped = card.glossaryByDictionary
-        .mapNotNull { dictionaryGlossary ->
-            val dictionaryName = dictionaryGlossary.dictionaryName.trim()
-            val definitions = dictionaryGlossary.definitions
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-            if (dictionaryName.isBlank() || definitions.isEmpty()) {
-                null
-            } else {
-                MinedCardGlossarySource(
-                    dictionaryName = dictionaryName,
-                    definitions = definitions,
-                    dictionaryCss = dictionaryGlossary.dictionaryCss
-                )
-            }
-        }
-    if (mapped.isNotEmpty()) {
-        logDebug(ANKI_EXPORT_DEBUG_TAG) {
-            "sources using glossaryByDictionary count=${mapped.size} " +
-                "dictionaryNameLengths=${mapped.joinToString("|") { it.dictionaryName.length.toString() }} " +
-                "cssLens=${mapped.joinToString("|") { it.dictionaryCss?.length?.toString().orEmpty() }} " +
-                "defs=${mapped.joinToString("|") { it.definitions.size.toString() }}"
-        }
-        return mapped
-    }
     val fallbackDefinitions = card.definitions
         .map { it.trim() }
         .filter { it.isNotBlank() }
@@ -1282,6 +1399,7 @@ internal fun classifyAnkiExportFailure(
     context: Context,
     error: Throwable
 ): AnkiExportResult {
+    val hasSecurityException = generateSequence(error) { it.cause }.any { it is SecurityException }
     val message = error.message?.trim().orEmpty()
     return when {
         message == context.getString(R.string.error_anki_not_installed) ||
@@ -1292,7 +1410,8 @@ internal fun classifyAnkiExportFailure(
             message.contains("API is unavailable", ignoreCase = true) -> {
             AnkiExportResult.NotAvailable(AnkiAvailabilityState.API_UNAVAILABLE, context.getString(R.string.error_anki_api_unavailable))
         }
-        message == context.getString(R.string.error_anki_permission_required) ||
+        hasSecurityException ||
+            message == context.getString(R.string.error_anki_permission_required) ||
             (message.contains("permission", ignoreCase = true) && message.contains("Anki", ignoreCase = true)) -> {
             AnkiExportResult.NotAvailable(AnkiAvailabilityState.PERMISSION_MISSING, context.getString(R.string.error_anki_permission_required))
         }
@@ -1503,7 +1622,7 @@ private fun addMediaAsAudioTag(
     preferredName: String,
     onAttemptFailure: (String) -> Unit = {}
 ): String? {
-    val resolvedName = buildPreferredAudioMediaName(preferredName, uri)
+    val resolvedName = ankiPreferredMediaName(preferredName)
     logDebug(ANKI_AUDIO_LOG_TAG) {
         "anki-addmedia-attempt uri=$uri scheme=${uri.scheme.orEmpty()} last=${uri.lastPathSegment.orEmpty()} name=$resolvedName"
     }
@@ -1526,16 +1645,16 @@ private fun addMediaAsAudioTag(
     return null
 }
 
-private fun buildPreferredAudioMediaName(preferredName: String, uri: Uri): String {
-    val currentExt = preferredName.substringAfterLast('.', "")
-    if (currentExt.isNotBlank()) return preferredName
-    val uriExt = uri.lastPathSegment
-        ?.substringAfterLast('.', "")
-        ?.trim()
-        ?.trimStart('.')
-        ?.lowercase(Locale.ROOT)
-        .orEmpty()
-    return if (uriExt.isNotBlank()) "$preferredName.$uriExt" else preferredName
+internal fun ankiPreferredMediaName(preferredName: String): String {
+    val fileName = preferredName.substringAfterLast('/').substringAfterLast('\\').trim()
+    return fileName.substringBeforeLast('.', missingDelimiterValue = fileName)
+        .trim()
+        .ifBlank { "m9_media" }
+}
+
+private fun ankiSha1Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-1").digest(bytes)
+    return BigInteger(1, digest).toString(16).padStart(40, '0')
 }
 
 private fun openInputStreamForUri(context: Context, uri: Uri): InputStream? {
@@ -1965,7 +2084,7 @@ private fun createAnkiMediaTempFile(
         dir.mkdirs()
     }
     val safeExt = extension.trim().trimStart('.').ifBlank { "m4a" }
-    return File(dir, "tset-$prefix-${System.currentTimeMillis()}.$safeExt")
+    return File(dir, "tset-$prefix-${System.currentTimeMillis()}-${ankiTempFileCounter.incrementAndGet()}.$safeExt")
 }
 
 private fun resolveTemplate(template: String, variables: Map<String, String>): String {

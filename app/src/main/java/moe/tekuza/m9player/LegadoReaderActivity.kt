@@ -19,7 +19,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -283,24 +282,20 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
     private var loadedSrtUriText: String? = null
     private var cueMatchesByCueIndex: Map<Int, EbookCueMatch> = emptyMap()
     private var matchData: EbookMatchData? = null
-    private var matchSearchWindow: Int = DEFAULT_MATCH_SEARCH_WINDOW
     private var audioCueIndex: Int = -1
     private var activeCueIndex: Int = -1
+    private var autoMatchInFlight: Job? = null
     private var audioSeekSyncTargetMs: Long? = null
     private var audioSeekSyncDisplayMs: Long? = null
     private var audioSeekSyncTargetUntilElapsedMs: Long = 0L
     private var audioSeekSyncGeneration: Long = 0L
     /**
-     * "我正在为谁载入"的**单槽**登记。三个来路都写它 —— 小节标记跳转
-     * （[showSectionTitlePageForCue]）、cue 定位、遇图暂停的跨章载入（[requestImageChapterLoad]）；
-     * 消费方靠 `pendingAudioSyncLoadAnchor == <自己那个 anchor>` 认领（载入尾部清槽、失败补挂计时）。
-     *
-     * 所以它**不是**"遇图暂停在途"的标志：两个来路前后脚发生时后写的顶掉先写的，先前那次载入的
-     * 成功/失败分支就认不出自己，那份**补偿**静默失效（不崩、不报错）。遇图计时另有兜底：
-     * 画面切到插图章后 [resumeImagePauseIfPageLeft] 会补挂，所以被顶掉不会卡在暂停态。
-     * 真要在意就把图片暂停的载入拆成单独的槽。
+     * 音频同步（小节标记跳转 [showSectionTitlePageForCue]、cue 跨章定位 [syncToAudioPosition]）的在途载入去重槽。
+     * 遇图暂停的跨章载入独立使用 [pendingImagePauseLoadAnchor] 与 `loadDisplayedBook(isImagePauseLoad = true)`，
+     * 避免并发时互踩槽位导致失败补偿分支失效。
      */
     private var pendingAudioSyncLoadAnchor: ReaderPageAnchor? = null
+    private var pendingImagePauseLoadAnchor: ReaderPageAnchor? = null
     private var textSelectionActive: Boolean = false
     private var player: ExoPlayer? = null
     private var audioPlayerLoopListener: Player.Listener? = null
@@ -480,6 +475,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
     private var m4bChapterLoadJob: Job? = null
     private var keepScreenOn: Boolean = false
     private var noAnimScrollPage: Boolean = false
+    private val internalLinkReturnStack = ArrayDeque<ReaderPageAnchor>()
     private var disableReturnKey: Boolean = false
     private var readBarStyleFollowPage: Boolean = false
     private var playbackBarPinnedVisible: Boolean = false
@@ -654,6 +650,16 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 setReadMenuVisible(false)
                 return true
             }
+        }
+        if (internalLinkReturnStack.isNotEmpty()) {
+            val previous = internalLinkReturnStack.removeLast()
+            val currentChapter = pages.getOrNull(pageIndex)?.chapterIndex ?: 0
+            showAnchorOrLoad(
+                anchor = previous,
+                forward = previous.chapterIndex >= currentChapter
+            )
+            Toast.makeText(this, getString(R.string.reader_link_returned), Toast.LENGTH_SHORT).show()
+            return true
         }
         if (returnToPlayerIfShared()) {
             return true
@@ -990,6 +996,27 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
             onTextSelectionStateChanged = { active -> handleTextSelectionStateChanged(active) }
             onImageClick = { image ->
                 showFocusedImagePreview(image)
+            }
+            onInternalLinkClick = { target ->
+                val chapters = document?.chapters.orEmpty()
+                val currentPage = pages.getOrNull(pageIndex)
+                val currentChapter = currentPage?.chapterIndex ?: 0
+                val dest = resolveInternalLinkDestination(chapters, target, currentChapter)
+                if (dest != null) {
+                    val currentAnchor = ReaderPageAnchor(currentChapter, currentPage?.charStart ?: 0)
+                    if (internalLinkReturnStack.lastOrNull() != currentAnchor) {
+                        if (internalLinkReturnStack.size >= 20) internalLinkReturnStack.removeFirst()
+                        internalLinkReturnStack.addLast(currentAnchor)
+                    }
+                    showAnchorOrLoad(
+                        anchor = ReaderPageAnchor(dest.chapterIndex, dest.charOffset),
+                        forward = dest.chapterIndex > currentChapter ||
+                            (dest.chapterIndex == currentChapter && dest.charOffset >= (currentPage?.charStart ?: 0))
+                    )
+                    true
+                } else {
+                    false
+                }
             }
             onMenu = {
                 when {
@@ -1480,25 +1507,25 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         updateChapterTitleSurfaces()
         chapterSeekBar.thumb.setTint(progressColor)
         chapterSeekBar.progressTintList = ColorStateList.valueOf(progressColor)
-        chapterSeekBar.progressBackgroundTintList = ColorStateList.valueOf(withAlpha(textColor, 0.2f))
-        brightnessAutoButton.setColorFilter(if (brightnessAuto) progressColor else withAlpha(textColor, 0.55f))
+        chapterSeekBar.progressBackgroundTintList = ColorStateList.valueOf(withColorAlpha(textColor, 0.2f))
+        brightnessAutoButton.setColorFilter(if (brightnessAuto) progressColor else withColorAlpha(textColor, 0.55f))
         brightnessPositionButton.setColorFilter(textColor)
         brightnessPanel.background = GradientDrawable().apply {
             cornerRadius = dp(5).toFloat()
-            setColor(if (isNight && !immersiveMenu) NIGHT_BRIGHTNESS_BG else withAlpha(menuBgColor, 0.5f))
+            setColor(if (isNight && !immersiveMenu) NIGHT_BRIGHTNESS_BG else withColorAlpha(menuBgColor, 0.5f))
         }
         if (::catalogPanel.isInitialized) {
             catalogPanel.setBackgroundColor(menuBgColor)
             tintMenuContent(catalogPanel, textColor)
             updateCatalogTabs()
             catalogSearchInputView.setTextColor(textColor)
-            catalogSearchInputView.setHintTextColor(withAlpha(textColor, 0.55f))
+            catalogSearchInputView.setHintTextColor(withColorAlpha(textColor, 0.55f))
         }
         if (::searchPanel.isInitialized) {
             searchPanel.setBackgroundColor(menuBgColor)
             tintMenuContent(searchPanel, textColor)
             searchInputView.setTextColor(textColor)
-            searchInputView.setHintTextColor(withAlpha(textColor, 0.55f))
+            searchInputView.setHintTextColor(withColorAlpha(textColor, 0.55f))
         }
         // 搜寻菜单同样跟随主题（原先布局里是硬编码浅色，夜间模式下会刺眼）
         if (::searchMenu.isInitialized) {
@@ -1978,11 +2005,6 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         }
         playbackBar.setBackgroundColor(bgColor)
         tintMenuContent(playbackBar, iconColor)
-    }
-
-    private fun withAlpha(color: Int, alphaFraction: Float): Int {
-        val alpha = (alphaFraction.coerceIn(0f, 1f) * 255f).toInt()
-        return (color and 0x00FFFFFF) or (alpha shl 24)
     }
 
     private fun accentColor(): Int = NIGHT_ACCENT
@@ -4116,7 +4138,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         view.setTextColor(readerTextColor)
         view.background = GradientDrawable().apply {
             cornerRadius = dp(4).toFloat()
-            setColor(withAlpha(color, 0.18f))
+            setColor(withColorAlpha(color, 0.18f))
             setStroke(dp(1), color)
         }
     }
@@ -4339,6 +4361,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 chapter.images
                     .toSortedMap()
                     .mapNotNull { (position, image) ->
+                        if (image.isInline) return@mapNotNull null
                         val key = image.cacheIdentity()
                         if (seen.add(key)) {
                             ReaderImageGalleryItem(
@@ -5343,7 +5366,11 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         ReaderTipDividerColorMode.CUSTOM -> getString(R.string.reader_tip_custom)
     }
 
-    private fun loadDisplayedBook(anchor: ReaderPageAnchor?, forceDocumentReload: Boolean = false) {
+    private fun loadDisplayedBook(
+        anchor: ReaderPageAnchor?,
+        forceDocumentReload: Boolean = false,
+        isImagePauseLoad: Boolean = false
+    ) {
         val pageWidth = currentContentWidthPx()
         val pageHeight = readView.contentHeight.takeIf { it > 0 } ?: (resources.displayMetrics.heightPixels - dp(220))
         val book = importedBook
@@ -5395,8 +5422,12 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 updateDisplayedBookTitle()
                 val firstRenderStartMs = SystemClock.elapsedRealtime()
                 renderCurrentPage()
-                if (safeAnchor != null && pendingAudioSyncLoadAnchor == safeAnchor) {
-                    pendingAudioSyncLoadAnchor = null
+                if (safeAnchor != null) {
+                    if (isImagePauseLoad && pendingImagePauseLoadAnchor == safeAnchor) {
+                        pendingImagePauseLoadAnchor = null
+                    } else if (!isImagePauseLoad && pendingAudioSyncLoadAnchor == safeAnchor) {
+                        pendingAudioSyncLoadAnchor = null
+                    }
                 }
                 logDebug(LEGADO_READER_LOG_TAG) {
                     "readerStartup firstRender=${SystemClock.elapsedRealtime() - firstRenderStartMs}ms " +
@@ -5436,10 +5467,15 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 // 切"章节详细度"时目次面板是开着的，而分章结果整个换了 —— 跟着刷新列表
                 refreshChapterCatalogIfVisible()
             }.onFailure { error ->
+                if (isImagePauseLoad && pendingImagePauseLoadAnchor == anchor) {
+                    pendingImagePauseLoadAnchor = null
+                } else if (!isImagePauseLoad && pendingAudioSyncLoadAnchor == anchor) {
+                    pendingAudioSyncLoadAnchor = null
+                }
                 if (error is CancellationException) return@onFailure
                 // 这次载入如果是为遇图暂停服务的（插图章），失败了也不能把暂停吞掉：
                 // 画面留在旧页没关系，看图计时得照常起（否则会一直停在暂停态且不自动续播）。
-                if (imagePauseAnchor != null && pendingAudioSyncLoadAnchor == imagePauseAnchor) {
+                if (isImagePauseLoad && imagePauseAnchor != null) {
                     armImagePauseResumeTimer()
                 }
                 Log.w(
@@ -5657,13 +5693,6 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 "view=${readView.contentHeight} width=${readView.contentWidth} page=$pageIndex"
         }
         return measured.coerceAtLeast(dp(120))
-    }
-
-    private fun bodyTitleShownOnCurrentPage(): Boolean {
-        val page = pages.getOrNull(pageIndex) ?: return false
-        return page.pageInChapter == 0 &&
-            bodyTitleMode != ReaderBodyTitleMode.HIDE &&
-            page.isVolume != true
     }
 
     /** 某章节首页分页时需扣除的标题预留高度（卷页标题在正文区渲染，无需预留）。 */
@@ -7705,9 +7734,10 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
             .mapNotNull { imagePosition ->
                 // 章节题图页（目录指向的纯图片页，如「とあるスイーツの店にて」那张）
                 // 是章节的排版开头，不是插图：不建停点，听读路过时不停。
-                if (chapter.images[imagePosition]?.origin == EbookImageOrigin.SECTION_TITLE_PAGE) {
+                val chapterImage = chapter.images[imagePosition]
+                if (chapterImage?.origin == EbookImageOrigin.SECTION_TITLE_PAGE || chapterImage?.isInline == true) {
                     logDebug(M9_SENTENCE_TAIL_LOG_TAG) {
-                        "imageStop: skip section title page image chapter=$chapterIndex " +
+                        "imageStop: skip non-illustration image chapter=$chapterIndex " +
                         "position=$imagePosition"
                     }
                     return@mapNotNull null
@@ -8557,8 +8587,9 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         val snapshot = withContext(Dispatchers.IO) {
             loadLegadoReaderMatchSnapshotOrNull(this@LegadoReaderActivity, storeKey)
         } ?: run {
-            logDebug(LEGADO_READER_LOG_TAG) { "restoreMatch miss key=${storeKey.take(48)}" }
-            logDebug(LEGADO_MATCH_LOG_TAG) { "restore miss key=${storeKey.take(48)}" }
+            logDebug(LEGADO_READER_LOG_TAG) { "restoreMatch miss key=${storeKey.take(48)} -> autoMatch" }
+            logDebug(LEGADO_MATCH_LOG_TAG) { "restore miss key=${storeKey.take(48)} -> autoMatch" }
+            rematchEbookCuesInPlace(reason = "initialAutoMatch")
             return
         }
         logDebug(LEGADO_MATCH_LOG_TAG) {
@@ -8682,29 +8713,44 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         return "${chapters.size}:$chars"
     }
 
-    /** 重新跑一遍 SRT 匹配并就地应用（结构变化后自动补做，避免旧快照指错章节） */
+    /** 重新跑一遍 SRT 匹配并就地应用（首次开书无快照或结构变化后自动补做；在途时复用并等待同一任务） */
     private suspend fun rematchEbookCuesInPlace(reason: String) {
         val loadedDocument = document ?: return
         val currentCues = cues
         if (currentCues.isEmpty()) return
-        val startMs = SystemClock.elapsedRealtime()
-        val data = withContext(Dispatchers.Default) {
-            runCatching {
-                matchEbookCuesData(
-                    document = loadedDocument,
-                    cues = currentCues,
-                    searchWindow = matchSearchWindow
-                )
-            }.getOrNull()
-        } ?: run {
-            Log.w(LEGADO_READER_LOG_TAG, "rematch failed reason=$reason")
+        val existing = autoMatchInFlight
+        if (existing != null && existing.isActive) {
+            existing.join()
             return
         }
-        applyMatchDataInPlace(data)
-        logDebug(LEGADO_READER_LOG_TAG) {
-            "rematch applied reason=$reason matches=${data.matches.size} totalCues=${data.totalCues} " +
-            "unmatched=${data.unmatched} elapsed=${SystemClock.elapsedRealtime() - startMs}ms"
+        val startMs = SystemClock.elapsedRealtime()
+        lateinit var job: Job
+        job = lifecycleScope.launch {
+            try {
+                val data = withContext(Dispatchers.Default) {
+                    runCatching {
+                        matchEbookCuesData(
+                            document = loadedDocument,
+                            cues = currentCues
+                        )
+                    }.getOrNull()
+                } ?: run {
+                    Log.w(LEGADO_READER_LOG_TAG, "rematch failed reason=$reason")
+                    return@launch
+                }
+                applyMatchDataInPlace(data)
+                logDebug(LEGADO_READER_LOG_TAG) {
+                    "rematch applied reason=$reason matches=${data.matches.size} totalCues=${data.totalCues} " +
+                    "unmatched=${data.unmatched} elapsed=${SystemClock.elapsedRealtime() - startMs}ms"
+                }
+            } finally {
+                if (autoMatchInFlight === job) {
+                    autoMatchInFlight = null
+                }
+            }
         }
+        autoMatchInFlight = job
+        job.join()
     }
 
     /** 把一份匹配结果就地生效：写快照、重建图片停点、跟随播放位置刷新显示 */
@@ -9018,8 +9064,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
     }
 
     private fun showSasayakiMatchDialog() {
-        val loadedDocument = document
-        if (loadedDocument == null || pages.isEmpty()) {
+        if (document == null || pages.isEmpty()) {
             Toast.makeText(this, R.string.reader_ebook_not_ready, Toast.LENGTH_SHORT).show()
             return
         }
@@ -9049,11 +9094,6 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         val summaryText = text(matchSummaryText(), 14f, MENU_TEXT).apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        val windowText = text(
-            getString(R.string.reader_match_search_window, matchSearchWindow),
-            14f,
-            MENU_TEXT
-        )
         val cueHighlightButton = styleConfigButton(
             R.string.reader_match_highlight_color,
             readerCueHighlightColor
@@ -9223,27 +9263,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
                 }
                 .show()
         }
-        val seekBar = SeekBar(this).apply {
-            max = MATCH_SEARCH_WINDOW_MAX - MATCH_SEARCH_WINDOW_MIN
-            progress = (matchSearchWindow - MATCH_SEARCH_WINDOW_MIN).coerceIn(0, max)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        matchSearchWindow = MATCH_SEARCH_WINDOW_MIN + progress
-                        windowText.text = getString(
-                            R.string.reader_match_search_window,
-                            matchSearchWindow
-                        )
-                    }
-                }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-            })
-        }
         container.addView(summaryText, wrapRowParams(summaryText, 46))
-        container.addView(windowText, wrapRowParams(windowText, 36))
-        container.addView(seekBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
         container.addView(cueHighlightButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             dp(42)
@@ -9292,57 +9312,31 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.reader_match_title)
             .setView(container)
-            .setPositiveButton(R.string.reader_match_start, null)
-            .setNegativeButton(R.string.reader_dialog_done, null)
+            .setPositiveButton(R.string.reader_dialog_done, null)
             .create()
-        dialog.setOnShowListener {
-            val startButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            startButton.setOnClickListener {
-                startButton.isEnabled = false
-                summaryText.text = readerString(R.string.reader_match_in_progress)
-                lifecycleScope.launch {
-                    runCatching {
-                        withContext(Dispatchers.Default) {
-                            matchEbookCuesData(
-                                document = loadedDocument,
-                                cues = cues,
-                                searchWindow = matchSearchWindow
-                            )
-                        }
-                    }.onSuccess { data ->
-                        applyMatchDataInPlace(data)
-                        logDebug(LEGADO_READER_LOG_TAG) {
-                            "manual match success matches=${data.matches.size} totalCues=${data.totalCues} unmatched=${data.unmatched}"
-                        }
-                        logDebug(LEGADO_MATCH_LOG_TAG) {
-                            "manual success rate=${data.matchRateText} matches=${data.matches.size} totalCues=${data.totalCues} " +
-                            "unmatched=${data.unmatched} sampleUnmatched=${unmatchedCueDebugSample(data)}"
-                        }
-                        summaryText.text = matchSummaryText()
-                    }.onFailure { error ->
-                        summaryText.text = getString(
-                            R.string.reader_match_failed,
-                            error.message ?: error.javaClass.simpleName
-                        )
-                    }
-                    startButton.isEnabled = true
+        dialog.show()
+        if (matchData == null && cues.isNotEmpty()) {
+            summaryText.text = readerString(R.string.reader_match_in_progress)
+            lifecycleScope.launch {
+                rematchEbookCuesInPlace(reason = "dialogAutoMatch")
+                if (dialog.isShowing) {
+                    summaryText.text = matchSummaryText()
                 }
             }
         }
-        dialog.show()
     }
 
     private fun matchSummaryText(): String {
         val current = matchData
-        return if (current == null) {
-            getString(R.string.reader_match_summary_unmatched, cues.size)
-        } else {
-            getString(
+        return when {
+            current != null -> getString(
                 R.string.reader_match_summary_matched,
                 current.matchRateText,
                 current.matches.size,
                 current.totalCues
             )
+            autoMatchInFlight?.isActive == true -> readerString(R.string.reader_match_in_progress)
+            else -> getString(R.string.reader_match_summary_unmatched, cues.size)
         }
     }
 
@@ -9828,14 +9822,18 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         return true
     }
 
-    /** 载入插图所在章并把画面定位到那张图（与 [showSectionTitlePageForCue] 同一条路） */
+    /** 载入插图所在章并把画面定位到那张图（独立在途槽与 isImagePauseLoad 标记，与普通同步解耦） */
     private fun requestImageChapterLoad(imageAnchor: ReaderPageAnchor) {
-        if (pendingAudioSyncLoadAnchor == imageAnchor) return
+        if (pendingImagePauseLoadAnchor == imageAnchor && paginationJob?.isActive == true) return
         logDebug(M9_SENTENCE_TAIL_LOG_TAG) {
             "imagePause: load image chapter=${imageAnchor.chapterIndex} position=${imageAnchor.charPosition}"
         }
-        pendingAudioSyncLoadAnchor = imageAnchor
-        loadDisplayedBook(anchor = imageAnchor, forceDocumentReload = false)
+        pendingImagePauseLoadAnchor = imageAnchor
+        loadDisplayedBook(
+            anchor = imageAnchor,
+            forceDocumentReload = false,
+            isImagePauseLoad = true
+        )
     }
 
     /** 遇图暂停真正停音频（两段式的第二段；先把插图页画出来的那条路在这一步之前就画好了） */
@@ -9920,6 +9918,7 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         imagePauseResumeJob?.cancel()
         imagePauseResumeJob = null
         imagePauseAnchor = null
+        pendingImagePauseLoadAnchor = null
         imagePauseFromChapterIndex = -1
         imagePausePageShown = false
         imagePauseResumeArmed = false
@@ -9983,9 +9982,6 @@ class LegadoReaderActivity : AppCompatActivity(), ColorPickerDialogListener {
         const val EXTRA_AUDIO_POSITION_MS = "extra_audio_position_ms"
         const val EXTRA_AUDIO_DURATION_MS = "extra_audio_duration_ms"
         const val EXTRA_RETURN_TO_PLAYER_ON_BACK = "extra_return_to_player_on_back"
-        private const val DEFAULT_MATCH_SEARCH_WINDOW = 200
-        private const val MATCH_SEARCH_WINDOW_MIN = 50
-        private const val MATCH_SEARCH_WINDOW_MAX = 1000
         private const val READER_PAGE_BG = 0xFFF3E7CF.toInt()
         private const val READER_TEXT = 0xFF2C241B.toInt()
         private const val READER_TIP = 0xFF7D6E5C.toInt()

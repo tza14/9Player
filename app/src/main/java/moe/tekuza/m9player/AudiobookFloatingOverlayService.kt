@@ -65,7 +65,6 @@ import moe.tekuza.m9player.hoshi.features.dictionary.openPopupExternalLink
 import moe.tekuza.m9player.hoshi.features.dictionary.openHoshiImagePreview
 import moe.tekuza.m9player.hoshi.features.reader.ReaderSelectionData
 import moe.tekuza.m9player.hoshi.features.reader.ReaderSelectionRect
-import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -3958,31 +3957,15 @@ companion object {
                 "floatingHoshiExport rawContentLen=${content.length} rawPrefix=${content.take(120)}"
             }
             val success = runCatching {
-                val payload = runCatching { JSONObject(content) }.getOrNull() ?: return@runCatching false
-                val expression = payload.optString("expression").trim().ifBlank {
-                    payload.optString("matched").trim()
-                }
-                if (expression.isBlank()) return@runCatching false
+                val mined = parseHoshiMinePayload(content) ?: return@runCatching false
                 val cueSnapshot = BookReaderFloatingBridge.currentCue() ?: return@runCatching false
                 val settings = loadAudiobookSettingsConfig(this@AudiobookFloatingOverlayService)
-                val reading = payload.optString("reading").trim().takeIf { it.isNotBlank() }
-                val glossary = payload.optString("glossary").trim().ifBlank {
-                    payload.optString("glossaryFirst").trim().ifBlank { expression }
-                }
-                val frequency = payload.optString("frequenciesHtml").trim().ifBlank {
-                    payload.optString("freqHarmonicRank").trim()
-                }
-                val pitch = payload.optString("pitchCategories").trim().ifBlank {
-                    payload.optString("pitchPositions").trim()
-                }
-                val dictionaryName = payload.optString("selectedDictionary").trim()
-                val dictionaryMedia = parseLookupDictionaryMedia(payload)
                 val sentence = cueSnapshot.fullSentenceText ?: cueSnapshot.text
                 val exportResult = withContext(Dispatchers.IO) {
                     val preparedLookupAudio = prepareLookupAudioForAnkiExport(
                         context = this@AudiobookFloatingOverlayService,
-                        term = expression,
-                        reading = reading,
+                        term = mined.expression,
+                        reading = mined.reading,
                         settings = settings
                     )
                     try {
@@ -3994,22 +3977,14 @@ companion object {
                             audioUri = cueSnapshot.audioUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
                             lookupAudioUri = preparedLookupAudio?.uri,
                             bookTitle = cueSnapshot.bookTitle,
-                            entry = DictionaryEntry(
-                                term = expression,
-                                reading = reading,
-                                definitions = listOf(glossary),
-                                pitch = pitch.ifBlank { null },
-                                frequency = frequency.ifBlank { null },
-                                dictionary = dictionaryName.ifBlank { expression }
-                            ),
-                            definition = glossary,
-                            glossaryFirstHtml = payload.optString("glossaryFirst").trim().takeIf { it.isNotBlank() },
-                            dictionaryCss = layer.hoshiDictionaryStyles[dictionaryName],
-                            dictionaryMedia = dictionaryMedia,
-                            popupSelectionText = payload.optString("popupSelectionText").trim().takeIf { it.isNotBlank() }
-                                ?: layer.selectionText,
+                            entry = mined.toDictionaryEntry(),
+                            definition = mined.glossary,
+                            glossaryFirstHtml = mined.glossaryFirstHtml,
+                            dictionaryCss = layer.hoshiDictionaryStyles[mined.selectedDictionary],
+                            dictionaryMedia = mined.dictionaryMedia,
+                            popupSelectionText = mined.popupSelectionText ?: layer.selectionText,
                             sentenceOverride = sentence,
-                            lookupTermOverride = expression
+                            lookupTermOverride = mined.expression
                         )
                     } finally {
                         preparedLookupAudio?.cleanup?.invoke()

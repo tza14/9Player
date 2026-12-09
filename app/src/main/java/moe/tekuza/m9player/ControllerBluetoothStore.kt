@@ -182,7 +182,7 @@ private fun hasBluetoothConnectPermission(context: Context): Boolean {
     }
 }
 
-private fun isBluetoothAddress(value: String): Boolean {
+internal fun isBluetoothAddress(value: String): Boolean {
     return BLUETOOTH_ADDRESS_REGEX.matches(value)
 }
 

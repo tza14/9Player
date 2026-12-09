@@ -27,7 +27,6 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -80,8 +79,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
@@ -92,7 +89,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -106,7 +102,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -159,10 +154,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Crop
@@ -198,7 +193,6 @@ import moe.tekuza.m9player.hoshi.features.dictionary.openPopupExternalLink
 import moe.tekuza.m9player.hoshi.features.reader.ReaderSelectionData
 import moe.tekuza.m9player.hoshi.features.reader.ReaderSelectionRect
 import de.manhhao.hoshi.LookupResult
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -391,7 +385,6 @@ private val FIELD_VARIABLE_CHOICES = listOf(
     "{book-title}",
     "{search-query}"
 )
-private const val ANKI_CONFIG_LOG_TAG = "AnkiConfig"
 private const val BOOK_DELETE_LOG_TAG = "BookDelete"
 private const val BOOK_IMPORT_MOVE_LOG_TAG = "BookImportMove"
 private const val FLOATING_OVERLAY_EXIT_LOG_TAG = "FloatingOverlayExit"
@@ -761,14 +754,6 @@ private fun ReaderSyncScreen() {
     var dictionaryFirstLayerResults by remember { mutableStateOf<List<LookupResult>>(emptyList()) }
     var dictionaryFirstLayerClearSelectionSignal by remember { mutableStateOf(0) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
-    var pendingAnkiCard by remember { mutableStateOf<MinedCard?>(null) }
-    var awaitingExternalAnkiPermission by remember { mutableStateOf(false) }
-    var ankiPermissionGranted by remember { mutableStateOf(hasAnkiReadWritePermission(context)) }
-    var ankiDeckName by remember { mutableStateOf("Default") }
-    var ankiModelName by remember { mutableStateOf("") }
-    var ankiTagsInput by remember { mutableStateOf(DEFAULT_ANKI_TAG) }
-    var ankiModels by remember { mutableStateOf<List<AnkiModelTemplate>>(emptyList()) }
-    val ankiFieldTemplates = remember { mutableStateMapOf<String, String>() }
 
     var showDictionaryManager by remember { mutableStateOf(false) }
     var showDictionaryDeleteActions by remember { mutableStateOf(false) }
@@ -1234,28 +1219,6 @@ private fun ReaderSyncScreen() {
         }
     }
 
-    val requestAnkiPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            ankiPermissionGranted = granted || hasAnkiReadWritePermission(context)
-            if (ankiPermissionGranted) {
-                exportStatus = "Anki access permission granted."
-            } else {
-                pendingAnkiCard = null
-                exportStatus = "Anki access permission was denied."
-            }
-        }
-    val requestExternalAnkiPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            awaitingExternalAnkiPermission = false
-            ankiPermissionGranted = hasAnkiReadWritePermission(context)
-            if (ankiPermissionGranted) {
-                exportStatus = "Anki access permission granted."
-            } else {
-                pendingAnkiCard = null
-                exportStatus = ankiAvailabilityUiMessage(context, requirePermission = true)
-                    ?: "Anki access permission was denied."
-            }
-        }
     fun persistImportState(dictionaryRefsOverride: List<PersistedDictionaryRef> = dictionaryRefs) {
         val effectiveLibraryOrder = reconcileShelfLibraryOrder(
             order = shelfLibraryOrder,
@@ -1543,6 +1506,47 @@ private fun ReaderSyncScreen() {
         clearBookSelectionState()
     }
 
+    fun addSelectedBooksToHome() {
+        val ids = selectedBookIds.toSet()
+        if (ids.isEmpty()) return
+        val addedCount = readerBooks.count { it.id in ids && !it.inHome }
+        if (addedCount > 0) {
+            readerBooks = readerBooks.map { book ->
+                if (book.id in ids && !book.inHome) book.copy(inHome = true) else book
+            }
+            persistImportState()
+            Toast.makeText(
+                context,
+                context.getString(R.string.shelf_status_added_to_home, addedCount),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.shelf_status_already_in_home),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        clearBookSelectionState()
+    }
+
+    fun removeBooksFromHome(removeIds: Set<String>) {
+        if (removeIds.isEmpty()) return
+        val removedCount = readerBooks.count { it.id in removeIds && it.inHome }
+        if (removedCount > 0) {
+            readerBooks = readerBooks.map { book ->
+                if (book.id in removeIds && book.inHome) book.copy(inHome = false) else book
+            }
+            persistImportState()
+            Toast.makeText(
+                context,
+                context.getString(R.string.shelf_status_removed_from_home, removedCount),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        clearBookSelectionState()
+    }
+
     fun moveBookInManualOrder(
         bookId: String,
         targetShelfId: String?,
@@ -1627,95 +1631,6 @@ private fun ReaderSyncScreen() {
             if (current.id == bookId) current.withAdjustmentFor(current.coverFocus, adjustment) else current
         }
         persistImportState()
-    }
-
-    fun persistAnkiConfig() {
-        logDebug(ANKI_CONFIG_LOG_TAG) {
-            "MainActivity persist request deck='$ankiDeckName' model='$ankiModelName' tagsLen=${ankiTagsInput.length} fieldCount=${ankiFieldTemplates.size}"
-        }
-        savePersistedAnkiConfig(
-            context = context,
-            config = buildPersistedAnkiConfig(
-                deckName = ankiDeckName,
-                modelName = ankiModelName,
-                tags = ankiTagsInput,
-                fieldTemplates = ankiFieldTemplates.toMap()
-            )
-        )
-    }
-
-    fun selectAnkiModel(modelName: String) {
-        val modelChanged = ankiModelName != modelName
-        ankiModelName = modelName
-        val model = ankiModels.firstOrNull { it.name == modelName }
-        logDebug(ANKI_CONFIG_LOG_TAG) {
-            "MainActivity select model='$modelName' modelChanged=$modelChanged found=${model != null} fieldCount=${model?.fields?.size ?: 0}"
-        }
-        syncAnkiFieldTemplates(
-            target = ankiFieldTemplates,
-            fields = model?.fields ?: emptyList(),
-            clearExisting = modelChanged
-        )
-        persistAnkiConfig()
-    }
-
-    fun refreshAnkiCatalog() {
-        ankiAvailabilityUiMessage(context, requirePermission = true)?.let { availabilityMessage ->
-            logDebug(ANKI_CONFIG_LOG_TAG) { "MainActivity refresh unavailable message='$availabilityMessage'" }
-            ankiModels = emptyList()
-            return
-        }
-
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                loadResolvedAnkiCatalogResult(
-                    context = context,
-                    currentDeckName = ankiDeckName,
-                    currentModelName = ankiModelName,
-                    defaultDeckName = "Default"
-                )
-            }
-            when (result) {
-                is AnkiCatalogLoadResult.Success -> {
-                    val resolvedCatalog = result.data
-                    val resolvedModelName = resolvedCatalog.selection.modelName
-                    val modelInCatalog = isAnkiModelInCatalog(
-                        catalog = AnkiCatalog(
-                            decks = resolvedCatalog.decks,
-                            models = resolvedCatalog.models
-                        ),
-                        modelName = resolvedModelName
-                    )
-                    logDebug(ANKI_CONFIG_LOG_TAG) {
-                        "MainActivity refresh success currentDeck='$ankiDeckName' currentModel='$ankiModelName' resolvedDeck='${resolvedCatalog.selection.deckName}' resolvedModel='$resolvedModelName' modelInCatalog=$modelInCatalog modelCount=${resolvedCatalog.models.size}"
-                    }
-                    ankiModels = resolvedCatalog.models
-                    ankiDeckName = resolvedCatalog.selection.deckName
-                    if (modelInCatalog) {
-                        selectAnkiModel(resolvedModelName)
-                    } else {
-                        logDebug(ANKI_CONFIG_LOG_TAG) {
-                            "MainActivity refresh kept existing model='$ankiModelName' because it is not in catalog; templates were not cleared"
-                        }
-                    }
-                }
-                is AnkiCatalogLoadResult.Failure -> {
-                    logDebug(ANKI_CONFIG_LOG_TAG) {
-                        "MainActivity refresh failed message='${result.message}'"
-                    }
-                }
-            }
-        }
-    }
-
-    fun currentAnkiExportConfigOrNull(): AnkiExportConfig? {
-        return buildCurrentAnkiExportConfigOrNull(
-            deckName = ankiDeckName,
-            modelName = ankiModelName,
-            tags = ankiTagsInput,
-            models = ankiModels,
-            fieldTemplates = ankiFieldTemplates
-        )
     }
 
     fun refreshCollectedCues() {
@@ -2352,88 +2267,6 @@ private fun ReaderSyncScreen() {
         }
     }
 
-    fun tryExportCardToAnki(card: MinedCard) {
-        when (detectAnkiAvailability(context, requirePermission = true)) {
-            AnkiAvailabilityState.PERMISSION_MISSING -> {
-                pendingAnkiCard = card
-                exportStatus = "Requesting Anki access permission..."
-                val launchedIntent = createAnkiPermissionRequestIntent(context)
-                if (launchedIntent != null) {
-                    awaitingExternalAnkiPermission = true
-                    requestExternalAnkiPermissionLauncher.launch(launchedIntent)
-                } else {
-                    requestAnkiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION)
-                }
-                return
-            }
-            AnkiAvailabilityState.NOT_INSTALLED,
-            AnkiAvailabilityState.API_UNAVAILABLE -> {
-                exportStatus = ankiAvailabilityErrorMessage(context, requirePermission = true)
-                    ?: context.getString(R.string.error_anki_not_installed)
-                return
-            }
-            AnkiAvailabilityState.READY -> Unit
-        }
-
-        if (ankiModels.isEmpty()) {
-            refreshAnkiCatalog()
-            exportStatus = "Loading Anki models. Select a model/template, then export."
-            return
-        }
-
-        val config = currentAnkiExportConfigOrNull()
-        if (config == null) {
-            exportStatus = "Select an Anki model/template first, then export."
-            return
-        }
-        if (!hasAnyAnkiFieldTemplate(config.fieldTemplates)) {
-            exportStatus = context.getString(R.string.status_anki_fields_empty)
-            return
-        }
-        scope.launch {
-            val exportResult = withContext(Dispatchers.IO) {
-                exportToAnkiDroidApiResult(context, card, config)
-            }
-            exportStatus = ankiExportResultMessage(context, exportResult)
-        }
-    }
-
-    LaunchedEffect(ankiPermissionGranted) {
-        if (ankiPermissionGranted && ankiModels.isEmpty()) {
-            refreshAnkiCatalog()
-        }
-    }
-
-    LaunchedEffect(ankiPermissionGranted, pendingAnkiCard) {
-        val card = pendingAnkiCard ?: return@LaunchedEffect
-        if (!ankiPermissionGranted) return@LaunchedEffect
-        pendingAnkiCard = null
-        tryExportCardToAnki(card)
-    }
-
-    DisposableEffect(context, awaitingExternalAnkiPermission) {
-        val activity = context as? ComponentActivity
-        val observer = activity?.let {
-            androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && awaitingExternalAnkiPermission) {
-                    awaitingExternalAnkiPermission = false
-                    ankiPermissionGranted = hasAnkiReadWritePermission(context)
-                    if (ankiPermissionGranted) {
-                        exportStatus = "Anki access permission granted."
-                    }
-                }
-            }
-        }
-        if (observer != null) {
-            activity.lifecycle.addObserver(observer)
-        }
-        onDispose {
-            if (observer != null) {
-                activity.lifecycle.removeObserver(observer)
-            }
-        }
-    }
-
     LaunchedEffect(shelfLibraryEnabled) {
         if (!shelfLibraryEnabled) {
             showShelfSettings = false
@@ -2462,14 +2295,6 @@ private fun ReaderSyncScreen() {
 
     LaunchedEffect(Unit) {
         refreshCollectedCues()
-        val persistedAnki = loadPersistedAnkiConfig(context)
-        ankiDeckName = persistedAnki.deckName
-        ankiModelName = persistedAnki.modelName
-        ankiTagsInput = persistedAnki.tags
-        ankiFieldTemplates.clear()
-        persistedAnki.fieldTemplates.forEach { (field, template) ->
-            ankiFieldTemplates[field] = template
-        }
 
         val persisted = loadPersistedImports(context)
         persistedImportsVersion = loadPersistedImportsVersion(context)
@@ -2701,10 +2526,6 @@ private fun ReaderSyncScreen() {
             persistedRefs = persisted.dictionaries,
             onPersistDictionaryRefs = ::persistImportState
         )
-
-        if (ankiPermissionGranted) {
-            refreshAnkiCatalog()
-        }
     }
 
     fun mainHoshiLookupOptions(showRangeSelection: Boolean = false): LookupPopupOptions =
@@ -3006,36 +2827,22 @@ private fun ReaderSyncScreen() {
                 "mainHoshiExport rawContentLen=${content.length} rawPrefix=${content.take(120)}"
             }
             val success = runCatching {
-                val payload = runCatching { JSONObject(content) }.getOrNull() ?: run {
-                    logDebug("AnkiExportDebug") { "mainHoshiExport payloadParseFailed" }
+                val mined = parseHoshiMinePayload(content) ?: run {
+                    logDebug("AnkiExportDebug") { "mainHoshiExport payloadParseOrExpressionFailed" }
                     return@runCatching false
                 }
-                val expression = payload.optString("expression").trim().ifBlank {
-                    payload.optString("matched").trim()
-                }
-                if (expression.isBlank()) {
-                    logDebug("AnkiExportDebug") {
-                        "mainHoshiExport expressionBlank payloadKeys=${payload.keys().asSequence().joinToString(",")}"
-                    }
-                    return@runCatching false
-                }
-                val reading = payload.optString("reading").trim().takeIf { it.isNotBlank() }
-                val glossary = payload.optString("glossary").trim().ifBlank {
-                    payload.optString("glossaryFirst").trim().ifBlank { expression }
-                }
-                val frequency = payload.optString("frequenciesHtml").trim().ifBlank {
-                    payload.optString("freqHarmonicRank").trim()
-                }
-                val pitch = payload.optString("pitchCategories").trim().ifBlank {
-                    payload.optString("pitchPositions").trim()
-                }
-                val primaryDictionaryName = payload.optString("selectedDictionary").trim()
-                val dictionaryMedia = parseLookupDictionaryMedia(payload)
+                val expression = mined.expression
+                val reading = mined.reading
+                val glossary = mined.glossary
+                val frequency = mined.frequency
+                val pitch = mined.pitch
+                val primaryDictionaryName = mined.selectedDictionary
+                val dictionaryMedia = mined.dictionaryMedia
                 val sourceCue = mainHoshiLookupCue
                 val cueText = sourceCue?.text?.trim()?.takeIf { it.isNotBlank() }
                     ?: mainHoshiLookupTitle.trim().ifBlank { expression }
                 val cue = sourceCue ?: SubtitleCue(startMs = 0L, endMs = 0L, text = cueText)
-                val popupSelectionText = payload.optString("popupSelectionText").trim().takeIf { it.isNotBlank() }
+                val popupSelectionText = mined.popupSelectionText
                     ?: mainHoshiLookupSelectedRange?.let { range ->
                         val start = range.first.coerceIn(0, cue.text.length)
                         val endExclusive = (range.last + 1).coerceIn(start, cue.text.length)
@@ -3067,16 +2874,9 @@ private fun ReaderSyncScreen() {
                             audioUri = exportAudioUri,
                             lookupAudioUri = preparedLookupAudio?.uri,
                             bookTitle = readerBooks.firstOrNull { it.audioUri == exportAudioUri }?.title,
-                            entry = DictionaryEntry(
-                                term = expression,
-                                reading = reading,
-                                definitions = listOf(glossary),
-                                pitch = pitch.ifBlank { null },
-                                frequency = frequency.ifBlank { null },
-                                dictionary = primaryDictionaryName.ifBlank { expression }
-                            ),
+                            entry = mined.toDictionaryEntry(),
                             definition = glossary,
-                            glossaryFirstHtml = payload.optString("glossaryFirst").trim().takeIf { it.isNotBlank() },
+                            glossaryFirstHtml = mined.glossaryFirstHtml,
                             dictionaryCss = dictionaryCssByName[primaryDictionaryName],
                             dictionaryMedia = dictionaryMedia,
                             popupSelectionText = popupSelectionText,
@@ -3242,16 +3042,29 @@ private fun ReaderSyncScreen() {
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                        val addSelectedToHomeMode = shelfLibraryEnabled &&
+                            homeLibraryPage == HomeLibraryPage.LIBRARY &&
+                            selectedBookIds.isNotEmpty()
                         FloatingActionButton(
                             onClick = {
-                                ebookFeatureEnabled = loadEbookFeatureEnabled(context)
-                                addBookImportToHome = true
-                                addBookDialogVisible = true
+                                if (addSelectedToHomeMode) {
+                                    addSelectedBooksToHome()
+                                } else {
+                                    ebookFeatureEnabled = loadEbookFeatureEnabled(context)
+                                    addBookImportToHome = true
+                                    addBookDialogVisible = true
+                                }
                             }
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
-                                contentDescription = stringResource(R.string.home_add_book),
+                                contentDescription = stringResource(
+                                    if (addSelectedToHomeMode) {
+                                        R.string.shelf_add_to_home
+                                    } else {
+                                        R.string.home_add_book
+                                    }
+                                ),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -4186,12 +3999,11 @@ private fun ReaderSyncScreen() {
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (isBookSelectionMode) {
-                                OutlinedButton(onClick = { requestDeleteSelectedBooks() }) {
-                                    Text(stringResource(R.string.home_delete_selected, selectedBookIds.size))
-                                }
-                                OutlinedButton(onClick = { clearBookSelection() }) {
-                                    Text(stringResource(R.string.home_cancel_selection))
-                                }
+                                BookSelectionActionButtons(
+                                    selectedCount = selectedBookIds.size,
+                                    onDelete = { requestDeleteSelectedBooks() },
+                                    onCancel = { clearBookSelection() }
+                                )
                             } else {
                                 if (shelfLibraryCoverAspect == HomeCoverAspect.BOOK) {
                                     OutlinedButton(
@@ -4584,12 +4396,11 @@ private fun ReaderSyncScreen() {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isBookSelectionMode) {
-                            OutlinedButton(onClick = { requestDeleteSelectedBooks() }) {
-                                Text(stringResource(R.string.home_delete_selected, selectedBookIds.size))
-                            }
-                            OutlinedButton(onClick = { clearBookSelection() }) {
-                                Text(stringResource(R.string.home_cancel_selection))
-                            }
+                            BookSelectionActionButtons(
+                                selectedCount = selectedBookIds.size,
+                                onDelete = { requestDeleteSelectedBooks() },
+                                onCancel = { clearBookSelection() }
+                            )
                         } else {
                             if (homeCoverAspect == HomeCoverAspect.BOOK) {
                                 OutlinedButton(
@@ -5602,9 +5413,21 @@ private fun ReaderSyncScreen() {
         }
 
         if (deleteBooksConfirmVisible) {
+            val allowRemoveFromHome = shelfLibraryEnabled && homeLibraryPage == HomeLibraryPage.SHELF
             DeleteBooksConfirmDialog(
                 deleteSourceFiles = deleteBooksDeleteSourceFiles,
                 onDeleteSourceFilesChange = { checked -> deleteBooksDeleteSourceFiles = checked },
+                onRemoveFromHome = if (allowRemoveFromHome) {
+                    {
+                        val removeIds = pendingDeleteBookIds
+                        deleteBooksConfirmVisible = false
+                        pendingDeleteBookIds = emptySet()
+                        deleteBooksDeleteSourceFiles = false
+                        removeBooksFromHome(removeIds)
+                    }
+                } else {
+                    null
+                },
                 onDismiss = {
                     deleteBooksConfirmVisible = false
                     pendingDeleteBookIds = emptySet()
@@ -6141,12 +5964,26 @@ private data class SubtitleCue(
     val text: String
 )
 
-private fun SubtitleCue.toReaderSubtitleCue(): ReaderSubtitleCue {
-    return ReaderSubtitleCue(
-        startMs = startMs,
-        endMs = endMs,
-        text = text
-    )
+@Composable
+private fun BookSelectionActionButtons(
+    selectedCount: Int,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit
+) {
+    OutlinedButton(onClick = onDelete) {
+        Icon(
+            imageVector = Icons.Outlined.Delete,
+            contentDescription = stringResource(R.string.home_delete_selected, selectedCount)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text("($selectedCount)")
+    }
+    OutlinedButton(onClick = onCancel) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.Undo,
+            contentDescription = stringResource(R.string.home_cancel_selection)
+        )
+    }
 }
 
 @Composable
@@ -7579,9 +7416,10 @@ private fun deleteAudParentFolder(context: Context, fileUri: Uri): Boolean {
     return runCatching { parentDocument.delete() }.getOrDefault(false)
 }
 
+private val IMPORTED_BOOK_FOLDER_REGEX = Regex("^Aud\\d+$", RegexOption.IGNORE_CASE)
+
 private fun isImportedBookFolderName(name: String): Boolean {
-    return Regex("^Aud\\d+$", RegexOption.IGNORE_CASE).matches(name) ||
-        Regex("^aud\\d+$", RegexOption.IGNORE_CASE).matches(name)
+    return IMPORTED_BOOK_FOLDER_REGEX.matches(name)
 }
 
 private fun importedBookFolderNameFromUri(context: Context, fileUri: Uri?): String? {

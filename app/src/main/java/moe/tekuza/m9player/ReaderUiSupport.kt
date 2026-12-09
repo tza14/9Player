@@ -3,6 +3,7 @@ package moe.tekuza.m9player
 import android.app.ActivityManager
 import android.content.Context
 import android.os.BatteryManager
+import androidx.core.graphics.ColorUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,3 +41,6 @@ internal fun readerClockText(): String {
 }
 
 internal fun Int.dp(context: Context): Int = (this * context.resources.displayMetrics.density).toInt()
+
+internal fun withColorAlpha(color: Int, alphaFraction: Float): Int =
+    ColorUtils.setAlphaComponent(color, (alphaFraction.coerceIn(0f, 1f) * 255f).toInt())

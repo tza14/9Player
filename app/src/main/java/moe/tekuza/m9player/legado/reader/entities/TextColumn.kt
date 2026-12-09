@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Paint.Cap
 import android.graphics.Paint.Style
 import android.graphics.RectF
+import moe.tekuza.m9player.EbookLinkTarget
 import moe.tekuza.m9player.EbookRubyKind
 import moe.tekuza.m9player.EbookRubySpan
 import moe.tekuza.m9player.VerticalTextGlyphEngine
@@ -12,7 +13,6 @@ import moe.tekuza.m9player.isSidewaysAsciiText
 import moe.tekuza.m9player.legado.reader.page.ContentTextView
 import moe.tekuza.m9player.legado.reader.M9LayoutMode
 import kotlin.math.max
-import kotlin.math.min
 
 internal data class TextColumn(
     override var start: Float,
@@ -23,7 +23,15 @@ internal data class TextColumn(
     val rubyText: String? = null,
     var rubySourceStart: Int = sourceStart,
     var rubySourceEnd: Int = sourceEnd,
-    val rubySpan: EbookRubySpan? = null
+    val rubySpan: EbookRubySpan? = null,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val emphasisMark: String = "",
+    val fontScale: Float = 1f,
+    val isTcy: Boolean = false,
+    val linkTarget: EbookLinkTarget? = null
 ) : BaseColumn {
     var selected: Boolean = false
     var isSearchResult: Boolean = false
@@ -31,58 +39,138 @@ internal data class TextColumn(
     override fun draw(view: ContentTextView, canvas: Canvas, line: TextLine, selected: Boolean) {
         // 正文一律用正文画笔：章首标题/卷页标题由 ContentTextView 的标题渲染器**自己画**
         // （那一支用大字号画笔），排版这边不再为标题行生成行 ⇒ 这里没有第二支画笔的分支。
-        val paint = view.contentPaint
+        val paint = if (isBold) view.boldContentPaint else view.contentPaint
+        val oldTextSize = paint.textSize
+        val oldSkewX = paint.textSkewX
+        if (fontScale != 1f) {
+            paint.textSize = oldTextSize * fontScale
+        }
+        if (isItalic) {
+            paint.textSkewX = -0.22f
+        }
         paint.color = when {
             selected || this.selected || isSearchResult -> view.highlightTextColor
             line.isReadAloud -> view.highlightTextColor
+            linkTarget != null -> linkTextColorFor(view.textColor)
             else -> view.textColor
         }
-        when (line.layoutMode) {
-            M9LayoutMode.HORIZONTAL -> {
-                // 破折号用自定义细线统一绘制（不依赖字体字形：不同 CJK 字体的
-                // —/―/─/━/⸺ 渲染差异大，legado 直接画字形会过粗或位置不稳）。
-                // 线宽按字号比例取细线，BUTT 帽精确落在列边界内，不碰相邻文字。
-                if (isHorizontalDash(charData)) {
-                    if (isFirstHorizontalDashInRun(line)) {
-                        drawHorizontalDashRun(canvas, line, paint)
+        try {
+            when (line.layoutMode) {
+                M9LayoutMode.HORIZONTAL -> {
+                    // 破折号用自定义细线统一绘制（不依赖字体字形：不同 CJK 字体的
+                    // —/―/─/━/⸺ 渲染差异大，legado 直接画字形会过粗或位置不稳）。
+                    // 线宽按字号比例取细线，BUTT 帽精确落在列边界内，不碰相邻文字。
+                    if (isHorizontalDash(charData)) {
+                        if (isFirstHorizontalDashInRun(line)) {
+                            drawHorizontalDashRun(canvas, line, paint)
+                        }
+                    } else {
+                        canvas.drawText(charData, start, line.lineBase, paint)
                     }
-                } else {
-                    canvas.drawText(charData, start, line.lineBase, paint)
+                    drawDecorations(canvas, line, paint, glyphRight = 0f)
+                    drawHorizontalRuby(view, canvas, line)
+                    drawEmphasis(canvas, line, paint, glyphRight = 0f)
                 }
-                drawHorizontalRuby(view, canvas, line)
+                M9LayoutMode.VERTICAL -> {
+                    val glyphRight = (line.lineBottom - line.rubyReservePx).coerceAtLeast(line.lineTop)
+                    val rect = RectF(line.lineTop, start, glyphRight, end)
+                    if (isVerticalDash(charData)) {
+                        if (isFirstVerticalDashInRun(line)) {
+                            drawVerticalDashRun(canvas, line, glyphRight, paint)
+                        }
+                    } else if (isTcy || VerticalTextGlyphEngine.isTateChuYokoToken(charData)) {
+                        VerticalTextGlyphEngine.drawTateChuYoko(
+                            canvas = canvas,
+                            sourcePaint = paint,
+                            text = charData,
+                            rect = rect
+                        )
+                    } else if (isSidewaysAsciiText(charData)) {
+                        VerticalTextGlyphEngine.drawLatinRun(
+                            canvas = canvas,
+                            sourcePaint = paint,
+                            text = charData,
+                            rect = rect
+                        )
+                    } else {
+                        VerticalTextGlyphEngine.draw(
+                            canvas = canvas,
+                            sourcePaint = paint,
+                            text = charData,
+                            rect = rect
+                        )
+                    }
+                    drawDecorations(canvas, line, paint, glyphRight)
+                    drawVerticalRuby(view, canvas, line)
+                    drawEmphasis(canvas, line, paint, glyphRight)
+                }
             }
-            M9LayoutMode.VERTICAL -> {
-                val glyphRight = (line.lineBottom - line.rubyReservePx).coerceAtLeast(line.lineTop)
-                val rect = RectF(line.lineTop, start, glyphRight, end)
-                if (isVerticalDash(charData)) {
-                    if (isFirstVerticalDashInRun(line)) {
-                        drawVerticalDashRun(canvas, line, glyphRight, paint)
-                    }
-                } else if (VerticalTextGlyphEngine.isTateChuYokoToken(charData)) {
-                    VerticalTextGlyphEngine.drawTateChuYoko(
-                        canvas = canvas,
-                        sourcePaint = paint,
-                        text = charData,
-                        rect = rect
-                    )
-                } else if (isSidewaysAsciiText(charData)) {
-                    VerticalTextGlyphEngine.drawLatinRun(
-                        canvas = canvas,
-                        sourcePaint = paint,
-                        text = charData,
-                        rect = rect
-                    )
-                } else {
-                    VerticalTextGlyphEngine.draw(
-                        canvas = canvas,
-                        sourcePaint = paint,
-                        text = charData,
-                        rect = rect
-                    )
-                }
-                drawVerticalRuby(view, canvas, line)
+        } finally {
+            if (fontScale != 1f) {
+                paint.textSize = oldTextSize
+            }
+            if (isItalic) {
+                paint.textSkewX = oldSkewX
             }
         }
+    }
+
+    private fun drawDecorations(canvas: Canvas, line: TextLine, paint: Paint, glyphRight: Float) {
+        if (!isUnderline && !isStrikethrough) return
+        val oldStyle = paint.style
+        val oldStroke = paint.strokeWidth
+        paint.style = Style.STROKE
+        paint.strokeWidth = (paint.textSize * 0.06f).coerceAtLeast(1.2f)
+        when (line.layoutMode) {
+            M9LayoutMode.HORIZONTAL -> {
+                if (isUnderline) {
+                    val y = line.lineBase + paint.textSize * 0.14f
+                    canvas.drawLine(start, y, end, y, paint)
+                }
+                if (isStrikethrough) {
+                    val y = line.lineBase - paint.textSize * 0.32f
+                    canvas.drawLine(start, y, end, y, paint)
+                }
+            }
+            M9LayoutMode.VERTICAL -> {
+                if (isUnderline) {
+                    val x = (glyphRight + paint.textSize * 0.08f).coerceAtMost(line.lineBottom - 1f)
+                    canvas.drawLine(x, start, x, end, paint)
+                }
+                if (isStrikethrough) {
+                    val x = (line.lineTop + glyphRight) * 0.5f
+                    canvas.drawLine(x, start, x, end, paint)
+                }
+            }
+        }
+        paint.style = oldStyle
+        paint.strokeWidth = oldStroke
+    }
+
+    private fun drawEmphasis(canvas: Canvas, line: TextLine, paint: Paint, glyphRight: Float) {
+        if (emphasisMark.isEmpty() || !rubyText.isNullOrBlank() || !isEmphasisTarget(charData)) return
+        val oldSize = paint.textSize
+        val oldAlign = paint.textAlign
+        val oldSkew = paint.textSkewX
+        paint.textSize = (oldSize * 0.45f).coerceAtLeast(8f)
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSkewX = 0f
+        val strip = line.rubyReservePx.coerceAtLeast(paint.textSize)
+        when (line.layoutMode) {
+            M9LayoutMode.HORIZONTAL -> {
+                val baseline = line.lineTop + strip * 0.72f
+                canvas.drawText(emphasisMark, (start + end) * 0.5f, baseline, paint)
+            }
+            M9LayoutMode.VERTICAL -> {
+                val centerX = (glyphRight + strip * 0.45f).coerceAtMost(line.lineBottom - paint.textSize * 0.35f)
+                val fm = paint.fontMetrics
+                val baseline = (start + end) * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText(emphasisMark, centerX, baseline, paint)
+            }
+        }
+        paint.textSize = oldSize
+        paint.textAlign = oldAlign
+        paint.textSkewX = oldSkew
     }
 
     private fun isFirstHorizontalDashInRun(line: TextLine): Boolean {
@@ -371,6 +459,20 @@ internal data class TextColumn(
 
         private fun isVerticalDash(value: String): Boolean {
             return value.length == 1 && value[0] in DASH_CHARS
+        }
+
+        private fun isEmphasisTarget(value: String): Boolean {
+            if (value.isBlank()) return false
+            val first = value.first()
+            if (first.isWhitespace()) return false
+            val type = Character.getType(first)
+            return type != Character.START_PUNCTUATION.toInt() &&
+                type != Character.END_PUNCTUATION.toInt() &&
+                type != Character.OTHER_PUNCTUATION.toInt()
+        }
+
+        private fun linkTextColorFor(textColor: Int): Int {
+            return if (isLightTextColor(textColor)) 0xFF6CB4FF.toInt() else 0xFF1A66CC.toInt()
         }
 
         private val DASH_CHARS = setOf(

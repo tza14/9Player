@@ -36,6 +36,7 @@ import android.widget.Toast
 import android.view.VelocityTracker
 import android.view.ViewGroup
 import moe.tekuza.m9player.EbookImageRef
+import moe.tekuza.m9player.EbookLinkTarget
 import moe.tekuza.m9player.R
 import moe.tekuza.m9player.ReaderBodyTitleMode
 import moe.tekuza.m9player.ReaderFooterMode
@@ -103,6 +104,7 @@ internal class ReadView @JvmOverloads constructor(
     var onSelectionProcessText: ((Intent, String) -> Unit)? = null
     var onTextSelectionStateChanged: ((Boolean) -> Unit)? = null
     var onImageClick: ((EbookImageRef) -> Unit)? = null
+    var onInternalLinkClick: ((EbookLinkTarget) -> Boolean)? = null
     var onPagePreview: ((Int) -> TextPage?)? = null
 
     /** 占位页中央的一行提示（转发到 PageView）。 */
@@ -1343,6 +1345,9 @@ internal class ReadView @JvmOverloads constructor(
         pageView.findImageAt(event.x, event.y)?.let { image ->
             onImageClick?.invoke(image)
             if (onImageClick != null) return
+        }
+        pageView.findInternalLinkAt(event.x, event.y)?.let { link ->
+            if (onInternalLinkClick?.invoke(link) == true) return
         }
         pageView.findAssistTokenAt(event.x, event.y)?.let { token ->
             toggleAssistOverlay(token)

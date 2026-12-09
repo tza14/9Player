@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
 
-/**
+/*
  * 解析结果的落盘缓存。
  *
  * 背景（实测，模拟机）：`loadEpubDocumentFromCache` 花 **571ms**（20 章 / 19 图）——"解压条目"的缓存
@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets
  * 别指望 stamp 里的条目缓存版本兜住它 —— 那只在"重新解包"时才变；回读指纹也只自检
  * "缓存 vs 它自己的 manifest"，同样发现不了逻辑变化。这个常量是唯一的显式作废开关。
  */
-private const val EPUB_DOC_CACHE_VERSION = 4
+private const val EPUB_DOC_CACHE_VERSION = 11
 private const val EPUB_DOC_DIR = "reader_doc_v1"
 private const val EPUB_DOC_MANIFEST = "manifest.json"
 
@@ -81,12 +81,18 @@ internal fun loadCachedEbookDocument(root: File, stamp: String): EbookDocument? 
             val text = body.readText(StandardCharsets.UTF_8)
             val images = readImages(File(dir, imageName(index)))
             val ruby = readRuby(File(dir, rubyName(index)))
+            val styles = readStyles(File(dir, styleName(index)))
+            val links = readLinks(File(dir, linkName(index)))
+            val anchors = readAnchors(File(dir, anchorName(index)))
             chapters += EbookChapter(
                 title = item.getString("title"),
                 text = text,
                 sourcePath = item.optString("sourcePath").takeIf { it.isNotEmpty() },
                 images = images,
                 rubySpans = ruby,
+                styleSpans = styles,
+                linkSpans = links,
+                anchorOffsets = anchors,
                 isVolume = item.optBoolean("isVolume"),
                 level = item.optInt("level"),
                 isGroup = item.optBoolean("isGroup"),
@@ -124,6 +130,9 @@ internal fun saveCachedEbookDocument(root: File, document: EbookDocument, stamp:
             File(dir, bodyName(index)).writeText(chapter.text, StandardCharsets.UTF_8)
             writeImages(File(dir, imageName(index)), chapter.images)
             writeRuby(File(dir, rubyName(index)), chapter.rubySpans)
+            writeStyles(File(dir, styleName(index)), chapter.styleSpans)
+            writeLinks(File(dir, linkName(index)), chapter.linkSpans)
+            writeAnchors(File(dir, anchorName(index)), chapter.anchorOffsets)
         }
         // 章数变少时清掉多余的旧文件，避免下次读到陈旧分片。
         cleanStaleShards(dir, document.chapters.size)
@@ -145,6 +154,9 @@ internal fun saveCachedEbookDocument(root: File, document: EbookDocument, stamp:
                         put("textLength", chapter.text.length)
                         put("imageCount", chapter.images.size)
                         put("rubyCount", chapter.rubySpans.size)
+                        put("styleCount", chapter.styleSpans.size)
+                        put("linkCount", chapter.linkSpans.size)
+                        put("anchorCount", chapter.anchorOffsets.size)
                     })
                 }
             })
@@ -176,6 +188,9 @@ private fun fingerprintMatches(document: EbookDocument, manifest: JSONObject): B
         if (item.optInt("textLength", -1) != chapter.text.length) return false
         if (item.optInt("imageCount", -1) != chapter.images.size) return false
         if (item.optInt("rubyCount", -1) != chapter.rubySpans.size) return false
+        if (item.optInt("styleCount", -1) != chapter.styleSpans.size) return false
+        if (item.optInt("linkCount", -1) != chapter.linkSpans.size) return false
+        if (item.optInt("anchorCount", -1) != chapter.anchorOffsets.size) return false
         if (item.optBoolean("isVolume") != chapter.isVolume) return false
         if (item.optInt("level") != chapter.level) return false
         if (item.optBoolean("isGroup") != chapter.isGroup) return false
@@ -191,8 +206,14 @@ private fun imageName(index: Int): String = "image_%04d.tsv".format(index)
 
 private fun rubyName(index: Int): String = "ruby_%04d.tsv".format(index)
 
+private fun styleName(index: Int): String = "style_%04d.tsv".format(index)
+
+private fun linkName(index: Int): String = "link_%04d.tsv".format(index)
+
+private fun anchorName(index: Int): String = "anchor_%04d.tsv".format(index)
+
 private fun cleanStaleShards(dir: File, chapterCount: Int) {
-    val prefixes = listOf("body_", "image_", "ruby_")
+    val prefixes = listOf("body_", "image_", "ruby_", "style_", "link_", "anchor_")
     dir.listFiles().orEmpty().forEach { file ->
         val prefix = prefixes.firstOrNull { file.name.startsWith(it) } ?: return@forEach
         val index = file.name.removePrefix(prefix).substringBefore('.').toIntOrNull() ?: return@forEach
@@ -212,7 +233,8 @@ private fun writeImages(file: File, images: Map<Int, EbookImageRef>) {
             escape(ref.altText),
             escape(ref.mediaType.orEmpty()),
             escape(ref.filePath.orEmpty()),
-            ref.origin.name
+            ref.origin.name,
+            if (ref.isInline) "1" else "0"
         ).joinToString(separator = "\t")
     }
     file.writeText(lines, StandardCharsets.UTF_8)
@@ -233,7 +255,8 @@ private fun readImages(file: File): Map<Int, EbookImageRef> {
             bytes = null,
             filePath = unescape(parts[4]).takeIf { it.isNotEmpty() },
             origin = runCatching { EbookImageOrigin.valueOf(parts[5]) }
-                .getOrDefault(EbookImageOrigin.INLINE)
+                .getOrDefault(EbookImageOrigin.INLINE),
+            isInline = parts.getOrNull(6) == "1"
         )
     }
     return out
@@ -258,6 +281,119 @@ private fun writeRuby(file: File, spans: List<EbookRubySpan>) {
         (head + segments).joinToString(separator = "\t")
     }
     file.writeText(lines, StandardCharsets.UTF_8)
+}
+
+private fun writeStyles(file: File, spans: List<EbookTextStyleSpan>) {
+    if (spans.isEmpty()) {
+        file.delete()
+        return
+    }
+    val lines = spans.joinToString(separator = "\n") { span ->
+        listOf(
+            span.start.toString(),
+            span.end.toString(),
+            if (span.bold) "1" else "0",
+            if (span.tcy) "1" else "0",
+            span.fontScale.toString(),
+            if (span.alignEnd) "1" else "0",
+            span.borderSides.toString(),
+            span.startIndentEm.toString(),
+            span.firstLineIndentEm?.toString().orEmpty(),
+            if (span.italic) "1" else "0",
+            if (span.underline) "1" else "0",
+            if (span.strikethrough) "1" else "0",
+            escape(span.emphasisMark)
+        ).joinToString(separator = "\t")
+    }
+    file.writeText(lines, StandardCharsets.UTF_8)
+}
+
+private fun readStyles(file: File): List<EbookTextStyleSpan> {
+    if (!file.isFile) return emptyList()
+    val out = mutableListOf<EbookTextStyleSpan>()
+    file.readText(StandardCharsets.UTF_8).lineSequence().forEach { line ->
+        if (line.isEmpty()) return@forEach
+        val parts = line.split('\t')
+        if (parts.size < 6) return@forEach
+        val start = parts[0].toIntOrNull() ?: return@forEach
+        val end = parts[1].toIntOrNull() ?: return@forEach
+        val fontScale = parts[4].toFloatOrNull() ?: 1f
+        out += EbookTextStyleSpan(
+            start = start,
+            end = end,
+            bold = parts[2] == "1",
+            tcy = parts[3] == "1",
+            fontScale = fontScale,
+            alignEnd = parts[5] == "1",
+            borderSides = parts.getOrNull(6)?.toIntOrNull() ?: 0,
+            startIndentEm = parts.getOrNull(7)?.toFloatOrNull() ?: 0f,
+            firstLineIndentEm = parts.getOrNull(8)?.takeIf { it.isNotEmpty() }?.toFloatOrNull(),
+            italic = parts.getOrNull(9) == "1",
+            underline = parts.getOrNull(10) == "1",
+            strikethrough = parts.getOrNull(11) == "1",
+            emphasisMark = parts.getOrNull(12)?.let(::unescape).orEmpty()
+        )
+    }
+    return out
+}
+
+private fun writeLinks(file: File, spans: List<EbookLinkSpan>) {
+    if (spans.isEmpty()) {
+        file.delete()
+        return
+    }
+    val lines = spans.joinToString(separator = "\n") { span ->
+        listOf(
+            span.start.toString(),
+            span.end.toString(),
+            escape(span.targetPath),
+            escape(span.fragment)
+        ).joinToString(separator = "\t")
+    }
+    file.writeText(lines, StandardCharsets.UTF_8)
+}
+
+private fun readLinks(file: File): List<EbookLinkSpan> {
+    if (!file.isFile) return emptyList()
+    val out = mutableListOf<EbookLinkSpan>()
+    file.readText(StandardCharsets.UTF_8).lineSequence().forEach { line ->
+        if (line.isEmpty()) return@forEach
+        val parts = line.split('\t')
+        if (parts.size < 4) return@forEach
+        val start = parts[0].toIntOrNull() ?: return@forEach
+        val end = parts[1].toIntOrNull() ?: return@forEach
+        out += EbookLinkSpan(
+            start = start,
+            end = end,
+            targetPath = unescape(parts[2]),
+            fragment = unescape(parts[3])
+        )
+    }
+    return out
+}
+
+private fun writeAnchors(file: File, anchors: Map<String, Int>) {
+    if (anchors.isEmpty()) {
+        file.delete()
+        return
+    }
+    val lines = anchors.entries.joinToString(separator = "\n") { (id, offset) ->
+        "${escape(id)}\t$offset"
+    }
+    file.writeText(lines, StandardCharsets.UTF_8)
+}
+
+private fun readAnchors(file: File): Map<String, Int> {
+    if (!file.isFile) return emptyMap()
+    val out = LinkedHashMap<String, Int>()
+    file.readText(StandardCharsets.UTF_8).lineSequence().forEach { line ->
+        if (line.isEmpty()) return@forEach
+        val parts = line.split('\t')
+        if (parts.size < 2) return@forEach
+        val offset = parts[1].toIntOrNull() ?: return@forEach
+        out[unescape(parts[0])] = offset
+    }
+    return out
 }
 
 private fun readRuby(file: File): List<EbookRubySpan> {

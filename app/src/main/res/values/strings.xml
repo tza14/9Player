@@ -29,7 +29,6 @@
     <string name="shelf_uncategorized">未分类</string>
     <string name="shelf_book_count">%1$d 本</string>
     <string name="shelf_empty_hint">还没有书。点下面的「新建书架」开始整理，或从主页导入。</string>
-    <string name="shelf_drop_to">放到「%1$s」</string>
     <string name="shelf_add_shelf">新建书架</string>
     <string name="shelf_add">添加</string>
     <string name="shelf_new_shelf_menu">新建书架…</string>
@@ -48,6 +47,12 @@
     <string name="shelf_status_deleted">已删除书架「%1$s」，书已回到未分类。</string>
     <string name="shelf_status_moved">已将 %1$d 本书移到「%2$s」。</string>
     <string name="shelf_status_moved_unshelved">已将 %1$d 本书移到未分类。</string>
+    <string name="shelf_add_to_home">添加到主页</string>
+    <string name="shelf_in_home_badge">已在主页</string>
+    <string name="shelf_status_added_to_home">已将 %1$d 本书显示在主页。</string>
+    <string name="shelf_status_already_in_home">选中的书都已在主页。</string>
+    <string name="shelf_status_removed_from_home">已将 %1$d 本书移出主页。</string>
+    <string name="delete_books_remove_from_home">仅移出主页</string>
     <string name="settings_shelf_library_title">书架库</string>
     <string name="add_book_import_to_home">同时导入主页</string>
     <string name="add_book_import_to_shelf">导入到「%1$s」</string>
@@ -209,6 +214,7 @@
     <string name="reader_no_next_page">已经是最后一页</string>
     <string name="reader_page_loading">排版中…</string>
     <string name="reader_no_prev_page">已经是第一页</string>
+    <string name="reader_link_returned">已返回跳转前位置</string>
     <string name="dictionary_import_stage_done">完成</string>
     <string name="dictionary_display_settings">显示设置</string>
     <string name="dictionary_stroke_font_title">笔顺字体</string>
@@ -347,7 +353,6 @@
     <string name="error_read_source_file_failed">无法读取源文件：%1$s</string>
     <string name="error_write_target_file_failed">无法写入目标文件：%1$s</string>
     <string name="collection_play_missing_book">No matched book audio for this collection item.</string>
-    <string name="status_anki_fields_empty">All field variables are empty. Configure at least one marker in 设置 &gt; Anki.</string>
     <string name="chapter_label_number">第%1$d章</string>
 
     <string name="import_mode_title">导入方式</string>
@@ -617,6 +622,8 @@
     <string name="anki_load_failed">加载 Anki 牌组/模板失败</string>
     <string name="anki_access_granted">Anki 访问：已授权</string>
     <string name="anki_access_button_request">授权 Anki 访问</string>
+    <string name="anki_open_app_settings_button">系统权限设置</string>
+    <string name="anki_permission_denied_hint">Anki 权限被拒绝；若系统不再弹窗，请点「系统权限设置」手动开启。</string>
     <string name="anki_open_app_button">打开 AnkiDroid</string>
     <string name="anki_refresh_catalog">刷新牌组/模板</string>
     <string name="anki_error_prefix">Anki 错误：%1$s</string>

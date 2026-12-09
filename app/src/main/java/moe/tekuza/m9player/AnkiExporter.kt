@@ -30,13 +30,11 @@ internal data class AnkiDuplicateCheckResult(
 
 private fun tryStartIntent(context: Context, intent: Intent): Boolean {
     return try {
-        if (intent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(intent)
-            true
-        } else {
-            false
-        }
+        context.startActivity(intent)
+        true
     } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 }
@@ -135,14 +133,6 @@ internal fun openAnkiDuplicateNotesInBrowser(context: Context, noteIds: List<Lon
         }
         ?: return false
 
-    val cardBrowserIntent = Intent().apply {
-        component = ComponentName(targetPackage, "com.ichi2.anki.CardBrowser")
-        putExtra("search_query", query)
-        putExtra("all_decks", true)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    if (tryStartIntent(context, cardBrowserIntent)) return true
-
     val deepLinkIntent = Intent(
         Intent.ACTION_VIEW,
         Uri.parse("anki://x-callback-url/browser")
@@ -161,7 +151,15 @@ internal fun openAnkiDuplicateNotesInBrowser(context: Context, noteIds: List<Lon
         putExtra(Intent.EXTRA_PROCESS_TEXT, query)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    return tryStartIntent(context, processTextIntent)
+    if (tryStartIntent(context, processTextIntent)) return true
+
+    val cardBrowserIntent = Intent().apply {
+        component = ComponentName(targetPackage, "com.ichi2.anki.CardBrowser")
+        putExtra("search_query", query)
+        putExtra("all_decks", true)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return tryStartIntent(context, cardBrowserIntent)
 }
 
 internal fun createAnkiPermissionRequestIntent(context: Context): Intent? {

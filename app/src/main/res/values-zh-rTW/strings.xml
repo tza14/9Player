@@ -26,7 +26,6 @@
     <string name="shelf_uncategorized">未分類</string>
     <string name="shelf_book_count">%1$d 本</string>
     <string name="shelf_empty_hint">還沒有書。點下面的「新增書架」開始整理，或從主頁匯入。</string>
-    <string name="shelf_drop_to">放到「%1$s」</string>
     <string name="shelf_add_shelf">新增書架</string>
     <string name="shelf_add">新增</string>
     <string name="shelf_new_shelf_menu">新增書架…</string>
@@ -45,6 +44,12 @@
     <string name="shelf_status_deleted">已刪除書架「%1$s」，書已回到未分類。</string>
     <string name="shelf_status_moved">已將 %1$d 本書移到「%2$s」。</string>
     <string name="shelf_status_moved_unshelved">已將 %1$d 本書移到未分類。</string>
+    <string name="shelf_add_to_home">加入到主頁</string>
+    <string name="shelf_in_home_badge">已在主頁</string>
+    <string name="shelf_status_added_to_home">已將 %1$d 本書顯示在主頁。</string>
+    <string name="shelf_status_already_in_home">選中的書都已在主頁。</string>
+    <string name="shelf_status_removed_from_home">已將 %1$d 本書移出主頁。</string>
+    <string name="delete_books_remove_from_home">僅移出主頁</string>
     <string name="settings_shelf_library_title">書架庫</string>
     <string name="add_book_import_to_home">同時匯入主頁</string>
     <string name="add_book_import_to_shelf">匯入到「%1$s」</string>
@@ -201,6 +206,7 @@
     <string name="reader_no_next_page">已經是最後一頁</string>
     <string name="reader_page_loading">排版中…</string>
     <string name="reader_no_prev_page">已經是第一頁</string>
+    <string name="reader_link_returned">已返回跳轉前位置</string>
     <string name="dictionary_import_stage_done">完成</string>
     <string name="dictionary_display_settings">顯示設定</string>
     <string name="dictionary_stroke_font_title">筆順字體</string>
@@ -340,7 +346,6 @@
     <string name="error_read_source_file_failed">無法讀取來源檔案：%1$s</string>
     <string name="error_write_target_file_failed">無法寫入目標檔案：%1$s</string>
     <string name="collection_play_missing_book">找不到與此收藏項目匹配的書籍音訊。</string>
-    <string name="status_anki_fields_empty">所有欄位變數皆為空。請在 設定 &gt; Anki 中至少設定一個標記。</string>
     <string name="chapter_label_number">第%1$d章</string>
     <string name="import_mode_title">匯入方式</string>
     <string name="import_mode_first_launch_message">首次安裝需要選擇匯入方式：是否自動把書移動到有聲書資料夾。</string>
@@ -597,6 +602,8 @@
     <string name="anki_load_failed">載入 Anki 牌組/模板失敗</string>
     <string name="anki_access_granted">Anki 存取：已授權</string>
     <string name="anki_access_button_request">授權 Anki 存取</string>
+    <string name="anki_open_app_settings_button">系統權限設定</string>
+    <string name="anki_permission_denied_hint">Anki 權限遭拒絕；若系統不再彈窗，請點「系統權限設定」手動開啟。</string>
     <string name="anki_open_app_button">打開 AnkiDroid</string>
     <string name="anki_refresh_catalog">重新整理牌組/模板</string>
     <string name="anki_error_prefix">Anki 錯誤：%1$s</string>

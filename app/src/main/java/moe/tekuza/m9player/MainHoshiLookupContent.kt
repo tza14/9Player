@@ -1,23 +1,5 @@
 package moe.tekuza.m9player
 
-internal fun <T> findFirstLookupScanHit(
-    text: String,
-    lookup: (String) -> List<T>
-): Pair<LookupScanSelection, List<T>>? {
-    val triedRanges = mutableSetOf<IntRange>()
-    for (offset in text.indices) {
-        val candidate = selectLookupScanText(text, offset) ?: continue
-        if (!triedRanges.add(candidate.range)) continue
-        val candidateText = candidate.text.trim()
-        if (candidateText.isBlank()) continue
-        val results = lookup(candidateText)
-        if (results.isNotEmpty()) {
-            return candidate.copy(text = candidateText) to results
-        }
-    }
-    return null
-}
-
 internal fun matchedRangeFromSentenceOffset(
     sentence: String,
     sentenceOffset: Int?,

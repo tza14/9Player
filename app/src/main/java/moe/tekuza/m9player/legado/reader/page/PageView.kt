@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.util.TypedValue
 import moe.tekuza.m9player.EbookImageRef
+import moe.tekuza.m9player.EbookLinkTarget
 import moe.tekuza.m9player.dp
 import moe.tekuza.m9player.ReaderBodyTitleMode
 import moe.tekuza.m9player.ReaderFooterMode
@@ -22,6 +23,7 @@ import moe.tekuza.m9player.legado.reader.M9TextWeight
 import moe.tekuza.m9player.legado.reader.entities.TextPage
 import moe.tekuza.m9player.readerBatteryPercent
 import moe.tekuza.m9player.readerClockText
+import moe.tekuza.m9player.withColorAlpha
 
 internal class PageView(context: Context) : LinearLayout(context) {
     data class SelectedTextSnapshot(
@@ -171,6 +173,13 @@ internal class PageView(context: Context) : LinearLayout(context) {
         )
     }
 
+    fun findInternalLinkAt(x: Float, y: Float): EbookLinkTarget? {
+        return contentView.findInternalLinkAt(
+            x = x - contentView.left,
+            y = y - contentView.top
+        )
+    }
+
     fun findAssistTokenAt(x: Float, y: Float): ContentTextView.AssistToken? {
         val token = contentView.findAssistTokenAt(
             x = x - contentView.left,
@@ -284,8 +293,8 @@ internal class PageView(context: Context) : LinearLayout(context) {
             footerMiddleView,
             footerRightView
         ).forEach { it.setTextColor(tip) }
-        headerDividerView.setBackgroundColor(dividerColor ?: withAlpha(text, 0.12f))
-        footerDividerView.setBackgroundColor(dividerColor ?: withAlpha(text, 0.12f))
+        headerDividerView.setBackgroundColor(dividerColor ?: withColorAlpha(text, 0.12f))
+        footerDividerView.setBackgroundColor(dividerColor ?: withColorAlpha(text, 0.12f))
     }
 
     fun setCueHighlightColor(color: Int) {
@@ -559,11 +568,6 @@ internal class PageView(context: Context) : LinearLayout(context) {
                 null
             }
         )
-    }
-
-    private fun withAlpha(color: Int, alpha: Float): Int {
-        val safeAlpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
-        return (color and 0x00FFFFFF) or (safeAlpha shl 24)
     }
 
     private fun dp(value: Int): Int = value.dp(context)

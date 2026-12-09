@@ -2,7 +2,8 @@ package moe.tekuza.m9player.legado.reader.provider
 
 import android.graphics.Paint
 import android.text.TextPaint
-import android.util.Log
+import moe.tekuza.m9player.ChapterStyleLookup
+import moe.tekuza.m9player.EBOOK_HR_MARKER
 import moe.tekuza.m9player.EBOOK_IMAGE_MARKER
 import moe.tekuza.m9player.EbookImageRef
 import moe.tekuza.m9player.decodeBitmapBounds
@@ -10,6 +11,7 @@ import moe.tekuza.m9player.legado.reader.M9LayoutMode
 import moe.tekuza.m9player.logDebug
 import moe.tekuza.m9player.legado.reader.M9ReadBookConfig
 import moe.tekuza.m9player.legado.reader.applyM9TextWeight
+import moe.tekuza.m9player.legado.reader.entities.DividerColumn
 import moe.tekuza.m9player.legado.reader.entities.ImageColumn
 import moe.tekuza.m9player.legado.reader.entities.RubyLayoutEngine
 import moe.tekuza.m9player.legado.reader.entities.TextChapter
@@ -21,11 +23,28 @@ import kotlin.math.max
 /** 排版诊断日志的 tag（与 LegadoReaderActivity 的 READER_LAYOUT_LOG_TAG 同名，便于一起筛）。 */
 private const val LAYOUT_LOG_TAG = "M9Layout"
 
+internal fun findNextBlockImageMarker(
+    text: String,
+    chapter: TextChapter,
+    fromIndex: Int,
+    endIndex: Int
+): Int {
+    var cursor = fromIndex
+    while (cursor < endIndex) {
+        val idx = text.indexOf(EBOOK_IMAGE_MARKER, cursor)
+        if (idx < 0 || idx >= endIndex) return -1
+        if (chapter.images[idx]?.isInline != true) return idx
+        cursor = idx + 1
+    }
+    return -1
+}
+
 internal class TextChapterLayout(
     private val config: M9ReadBookConfig,
     private val visibleWidth: Int,
     private val visibleHeight: Int,
-    private val firstPageReservePx: Float = 0f
+    private val firstPageReservePx: Float = 0f,
+    private val reserveRubySpace: Boolean = false
 ) {
     private val contentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = config.textSizePx
@@ -39,15 +58,17 @@ internal class TextChapterLayout(
     private var lineHeight = baseLineHeight
     private var rubyReservePx = 0f
     private var rubyByStart: Map<Int, RubyPlacement> = emptyMap()
+    private var styleLookup: ChapterStyleLookup = ChapterStyleLookup.EMPTY
 
     fun layout(chapter: TextChapter): TextChapter {
-        rubyReservePx = if (chapter.rubySpans.isNotEmpty()) {
-            (config.textSizePx * RubyLayoutEngine.RESERVE_RATIO).coerceAtLeast(8f)
-        } else {
-            0f
-        }
+        rubyReservePx = RubyLayoutEngine.resolveRubyReservePx(
+            baseTextSize = config.textSizePx,
+            reserveBookRuby = reserveRubySpace,
+            hasChapterRuby = chapter.rubySpans.isNotEmpty()
+        )
         lineHeight = baseLineHeight + rubyReservePx
         rubyByStart = buildRubyPlacements(chapter.rubySpans)
+        styleLookup = if (chapter.styleSpans.isEmpty()) ChapterStyleLookup.EMPTY else ChapterStyleLookup(chapter.styleSpans)
         val text = chapter.text
         if (text.isBlank()) {
             // 卷页（"第一部分 xxx"等）：标题在正文区内垂直居中显示一次，
@@ -115,17 +136,31 @@ internal class TextChapterLayout(
                 var lineStart = blockStart
                 while (lineStart < blockEnd) {
                     val firstLine = lineStart == paragraphStart
-                    val indentWidth = if (firstLine) {
-                        contentPaint.measureText(config.paragraphIndent)
+                    val blockIndentEm = styleLookup.startIndentEmAt(lineStart)
+                    val hasBorder = styleLookup.borderSidesAt(lineStart) != 0
+                    val boxPadEm = if (hasBorder) 0.6f else 0f
+                    val firstEm = if (firstLine) {
+                        val cssFirst = styleLookup.firstLineIndentEmAt(lineStart)
+                        when {
+                            cssFirst != null -> cssFirst
+                            blockIndentEm > 0f -> 0f
+                            else -> null
+                        }
                     } else {
                         0f
                     }
+                    val indentWidth = if (firstEm == null) {
+                        contentPaint.measureText(config.paragraphIndent) + config.textSizePx * boxPadEm
+                    } else {
+                        config.textSizePx * (blockIndentEm + boxPadEm + firstEm).coerceIn(0f, 6.5f)
+                    }
+                    val rightBoxPad = if (hasBorder) config.textSizePx * 0.6f else 0f
                     val count = contentPaint.breakText(
                         text,
                         lineStart,
                         blockEnd,
                         true,
-                        (visibleWidth - indentWidth).coerceAtLeast(1f),
+                        (visibleWidth - indentWidth - rightBoxPad).coerceAtLeast(1f),
                         null
                     ).coerceAtLeast(1).let { count ->
                         val safeCount = fitBreakCountToLineWidth(
@@ -183,8 +218,8 @@ internal class TextChapterLayout(
             // 切成若干文字段/图片段，图片始终独占一行、按比例缩放，而不是行内小图。
             var segmentStart = paragraphStart
             while (segmentStart < paragraphEnd) {
-                val markerIndex = text.indexOf(EBOOK_IMAGE_MARKER, segmentStart)
-                if (markerIndex < 0 || markerIndex >= paragraphEnd) {
+                val markerIndex = findNextBlockImageMarker(text, chapter, segmentStart, paragraphEnd)
+                if (markerIndex < 0) {
                     layoutTextSegment(
                         paragraphNum = paragraphNum,
                         paragraphStart = paragraphStart,
@@ -427,8 +462,20 @@ internal class TextChapterLayout(
             isParagraphEnd = isParagraphEnd,
             layoutMode = M9LayoutMode.HORIZONTAL,
             startX = startX,
-            rubyReservePx = rubyReservePx
+            rubyReservePx = rubyReservePx,
+            borderSides = styleLookup.borderSidesAt(chapterPosition)
         )
+        if (text.trim() == EBOOK_HR_MARKER.toString()) {
+            line.addColumn(
+                DividerColumn(
+                    start = 0f,
+                    end = visibleWidth.toFloat(),
+                    sourceStart = chapterPosition,
+                    sourceEnd = chapterPosition + text.length
+                )
+            )
+            return line
+        }
         var x = startX
         var local = 0
         while (local < text.length) {
@@ -441,13 +488,16 @@ internal class TextChapterLayout(
                 if (image == null) {
                     contentPaint.measureText(char) + config.letterSpacingPx
                 } else {
-                    // 行内图片：按行高和图片宽高比计算宽度，跟在当前字符位置之后，
-                    // 不再整行铺满（铺满会压扁图片并盖住同行前面的文字）。
-                    val inlineWidth = inlineImageWidth(
-                        image = image,
-                        lineHeight = line.height,
-                        availableWidth = (visibleWidth - x).coerceAtLeast(1f)
-                    )
+                    // 行内图片：外字（isInline）按 1em 方块占位，其余按行高和宽高比缩放。
+                    val inlineWidth = if (image.isInline) {
+                        config.textSizePx
+                    } else {
+                        inlineImageWidth(
+                            image = image,
+                            lineHeight = line.height,
+                            availableWidth = (visibleWidth - x).coerceAtLeast(1f)
+                        )
+                    }
                     line.addColumn(
                         ImageColumn(
                             start = x,
@@ -462,7 +512,8 @@ internal class TextChapterLayout(
                     inlineWidth
                 }
             } else {
-                val width = contentPaint.measureText(char) + config.letterSpacingPx
+                val fontScale = styleLookup.fontScaleAt(sourceStart)
+                val width = contentPaint.measureText(char) * fontScale + config.letterSpacingPx
                 val ruby = rubyByStart[sourceStart]
                 val rubyStart = ruby?.absoluteStart ?: sourceStart
                 val rubyEnd = ruby?.absoluteEnd ?: sourceEnd
@@ -476,13 +527,31 @@ internal class TextChapterLayout(
                         rubyText = ruby?.text,
                         rubySourceStart = rubyStart,
                         rubySourceEnd = rubyEnd,
-                        rubySpan = ruby?.span
+                        rubySpan = ruby?.span,
+                        isBold = styleLookup.isBoldAt(sourceStart),
+                        isItalic = styleLookup.isItalicAt(sourceStart),
+                        isUnderline = styleLookup.isUnderlineAt(sourceStart),
+                        isStrikethrough = styleLookup.isStrikethroughAt(sourceStart),
+                        emphasisMark = styleLookup.emphasisMarkAt(sourceStart),
+                        fontScale = fontScale,
+                        linkTarget = chapter.linkSpans
+                            .firstOrNull { sourceStart in it.start until it.end }
+                            ?.toTarget()
                     )
                 )
                 width
             }
             x += advance
             local += char.length
+        }
+        if (styleLookup.isAlignEndAt(chapterPosition)) {
+            val delta = (visibleWidth - x).coerceAtLeast(0f)
+            if (delta > 0f) {
+                line.columns.forEach { col ->
+                    col.start += delta
+                    col.end += delta
+                }
+            }
         }
         return line
     }

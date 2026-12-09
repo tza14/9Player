@@ -332,7 +332,6 @@ internal fun loadDictionaryFromStorage(
             dictionaryType = resolvedDictionaryType.name,
             types = types.ifEmpty { storedHoshiDictionaryTypes(context, cacheKey) }
                 .ifEmpty { listOf(resolvedDictionaryType.name) },
-            entries = emptyList(),
             stylesCss = stylesCss,
             entryCount = resolvedCount
         )
@@ -530,7 +529,6 @@ private fun importDictionaryZipWithHoshi(
             format = "Yomichan/Migaku ZIP (hoshidicts)",
             dictionaryType = dictionaryType.name,
             types = dictionaryTypes.map { it.name },
-            entries = emptyList(),
             stylesCss = stylesCss,
             entryCount = entryCount
         )

@@ -27,7 +27,6 @@
     <string name="shelf_uncategorized">未分類</string>
     <string name="shelf_book_count">%1$d 冊</string>
     <string name="shelf_empty_hint">まだ本がありません。下の「新しい本棚」で整理するか、ホームからインポートしてください。</string>
-    <string name="shelf_drop_to">「%1$s」へ移動</string>
     <string name="shelf_add_shelf">新しい本棚</string>
     <string name="shelf_add">追加</string>
     <string name="shelf_new_shelf_menu">新しい本棚…</string>
@@ -46,6 +45,12 @@
     <string name="shelf_status_deleted">本棚「%1$s」を削除しました。本は未分類に移動しました。</string>
     <string name="shelf_status_moved">%1$d 冊を「%2$s」に移動しました。</string>
     <string name="shelf_status_moved_unshelved">%1$d 冊を未分類に移動しました。</string>
+    <string name="shelf_add_to_home">ホームに表示</string>
+    <string name="shelf_in_home_badge">ホームに表示中</string>
+    <string name="shelf_status_added_to_home">%1$d 冊をホームに表示しました。</string>
+    <string name="shelf_status_already_in_home">選択した本はすべてホームに表示済みです。</string>
+    <string name="shelf_status_removed_from_home">%1$d 冊をホームから外しました。</string>
+    <string name="delete_books_remove_from_home">ホームから外す</string>
     <string name="settings_shelf_library_title">本棚ライブラリ</string>
     <string name="add_book_import_to_home">ホームにも追加</string>
     <string name="add_book_import_to_shelf">「%1$s」にインポート</string>
@@ -204,6 +209,7 @@
     <string name="reader_no_next_page">これが最後のページです</string>
     <string name="reader_page_loading">レイアウト中…</string>
     <string name="reader_no_prev_page">これが最初のページです</string>
+    <string name="reader_link_returned">移動前の位置に戻りました</string>
     <string name="dictionary_import_stage_done">完了</string>
     <string name="dictionary_display_settings">表示設定</string>
     <string name="dictionary_stroke_font_title">書き順フォント</string>
@@ -343,7 +349,6 @@
     <string name="error_read_source_file_failed">元ファイルを読み取れません：%1$s</string>
     <string name="error_write_target_file_failed">対象ファイルへ書き込めません：%1$s</string>
     <string name="collection_play_missing_book">このお気に入り項目に一致する書籍音声がありません。</string>
-    <string name="status_anki_fields_empty">フィールド変数がすべて空です。設定 &gt; Anki で少なくとも 1 つ設定してください。</string>
     <string name="chapter_label_number">第%1$d章</string>
     <string name="import_mode_title">インポート方法</string>
     <string name="import_mode_first_launch_message">初回インストール時に、書籍をオーディオブックフォルダへ自動移動するか選択します。</string>
@@ -605,6 +610,8 @@
     <string name="anki_load_failed">Anki のデッキ/テンプレート読み込みに失敗しました</string>
     <string name="anki_access_granted">Anki アクセス：許可済み</string>
     <string name="anki_access_button_request">Anki アクセスを許可</string>
+    <string name="anki_open_app_settings_button">アプリ設定を開く</string>
+    <string name="anki_permission_denied_hint">Anki の権限が拒否されました。ダイアログが表示されない場合は「アプリ設定を開く」から手動で許可してください。</string>
     <string name="anki_open_app_button">AnkiDroid を開く</string>
     <string name="anki_refresh_catalog">デッキ/テンプレートを更新</string>
     <string name="anki_error_prefix">Anki エラー：%1$s</string>

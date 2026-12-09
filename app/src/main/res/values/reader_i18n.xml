@@ -246,15 +246,12 @@
     <string name="reader_chapter_source_m4b_unavailable">当前音频没有可用的 M4B 章节，已回退到书的章节</string>
     <string name="reader_ebook_not_ready">ebook 还没有加载完成</string>
     <string name="reader_match_title">Match</string>
-    <string name="reader_match_start">开始匹配</string>
     <string name="reader_match_in_progress">Matching...</string>
-    <string name="reader_match_failed">匹配失败：%1$s</string>
     <string name="reader_match_summary_unmatched">当前 SRT：%1$d 条，尚未匹配</string>
     <string name="reader_match_summary_matched">匹配率 %1$s，已匹配 %2$d/%3$d 条</string>
     <string name="reader_match_highlight_color">当前播放框颜色</string>
     <string name="reader_srt_parse_failed_detail">SRT 没有解析出字幕，请确认文件是标准 .srt。</string>
     <string name="reader_srt_load_failed">SRT 加载失败：%1$s</string>
-    <string name="reader_match_search_window">Search Window: %1$d</string>
     <string name="reader_simulated_reading_title">模拟追读</string>
     <string name="reader_simulated_reading_switch">开关</string>
     <string name="reader_simulated_reading_start_date">开始日期</string>

@@ -1,19 +1,21 @@
 package moe.tekuza.m9player.legado.reader.page
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.util.AttributeSet
 import android.util.TypedValue
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.animation.DecelerateInterpolator
+import moe.tekuza.m9player.EPUB_BORDER_BOTTOM
+import moe.tekuza.m9player.EPUB_BORDER_LEFT
+import moe.tekuza.m9player.EPUB_BORDER_RIGHT
+import moe.tekuza.m9player.EPUB_BORDER_TOP
 import moe.tekuza.m9player.EbookImageRef
+import moe.tekuza.m9player.EbookLinkTarget
 import moe.tekuza.m9player.VerticalTextGlyphEngine
 import moe.tekuza.m9player.isSidewaysAsciiText
 import moe.tekuza.m9player.legado.reader.M9LayoutMode
@@ -140,9 +142,16 @@ internal class ContentTextView @JvmOverloads constructor(
     )
 
     val contentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    val boldContentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val searchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val boxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val boxOuterPath = Path()
+    private val boxInnerPath = Path()
+    private val boxInnerRect = RectF()
+    private val boxInnerRadii = FloatArray(8)
     val selectionBackgroundInsetPx: Float get() = resources.displayMetrics.density * 2f
     private val underlinePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     var textColor: Int = 0xFF2C241B.toInt()
@@ -457,6 +466,7 @@ internal class ContentTextView @JvmOverloads constructor(
     fun setTextSizePx(sizePx: Float) {
         textSizePxValue = sizePx
         contentPaint.textSize = sizePx
+        boldContentPaint.textSize = sizePx
         invalidate()
     }
 
@@ -479,6 +489,7 @@ internal class ContentTextView @JvmOverloads constructor(
 
     private fun applyTextTypeface() {
         contentPaint.applyM9TextWeight(textWeight, readerTypeface)
+        boldContentPaint.applyM9TextWeight(M9TextWeight.BOLD, readerTypeface)
     }
 
     fun setPage(page: TextPage?, highlight: IntRange?, search: IntRange?) {
@@ -679,7 +690,7 @@ internal class ContentTextView @JvmOverloads constructor(
                 }
                 if (!inLineBounds) return@forEach
                 line.columns.forEach { column ->
-                    if (column !is ImageColumn) return@forEach
+                    if (column !is ImageColumn || column.image.isInline) return@forEach
                     val hit = when (line.layoutMode) {
                         M9LayoutMode.HORIZONTAL -> localX >= column.start && localX <= column.end
                         M9LayoutMode.VERTICAL -> localY >= column.start && localY <= column.end
@@ -689,6 +700,30 @@ internal class ContentTextView @JvmOverloads constructor(
                         // 不需要页对齐的几何 —— 留着这个副作用只会再养出"命中依赖上一次命中"的坑。
                         return column.image
                     }
+                }
+            }
+        }
+        return null
+    }
+
+    fun findInternalLinkAt(x: Float, y: Float): EbookLinkTarget? {
+        for ((candidate, offset) in hitCandidates()) {
+            val localX = x - paddingLeft - (if (scrollHorizontal) offset else 0f)
+            val localY = y - paddingTop - (if (scrollHorizontal) 0f else offset)
+            candidate.lines.forEach { line ->
+                val inLineBounds = when (line.layoutMode) {
+                    M9LayoutMode.HORIZONTAL -> localY >= line.lineTop && localY <= line.lineBottom
+                    M9LayoutMode.VERTICAL -> localX >= line.lineTop && localX <= line.lineBottom
+                }
+                if (!inLineBounds) return@forEach
+                line.columns.forEach { column ->
+                    if (column !is TextColumn) return@forEach
+                    val target = column.linkTarget ?: return@forEach
+                    val hit = when (line.layoutMode) {
+                        M9LayoutMode.HORIZONTAL -> localX >= column.start && localX <= column.end
+                        M9LayoutMode.VERTICAL -> localY >= column.start && localY <= column.end
+                    }
+                    if (hit) return target
                 }
             }
         }
@@ -1179,6 +1214,7 @@ internal class ContentTextView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         contentPaint.textSize = textSizePxValue
+        boldContentPaint.textSize = textSizePxValue
         val current = page ?: return
         canvas.save()
         canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
@@ -1331,6 +1367,7 @@ internal class ContentTextView @JvmOverloads constructor(
                     "hostPage=${page?.pageInChapter} hostSel=$selectionRange"
             }
         }
+        drawBoxedLineGroups(canvas, current.lines)
         current.lines.forEach { line ->
             when (line.layoutMode) {
                 M9LayoutMode.HORIZONTAL -> {
@@ -1345,6 +1382,74 @@ internal class ContentTextView @JvmOverloads constructor(
             }
         }
         canvas.restore()
+    }
+
+    /**
+     * 按 W3C CSS Backgrounds & Borders Level 3 §5.3 绘制圆角边框：
+     * 外圆角为 `(R, R)`，内圆角按实际有边框的边内缩 `(R - bwH, R - bwV)`，取差集填充。
+     * 这样仅声明上下边框（如 `.figure1`）时，圆角两端会按规范自然由粗收尖至 0px。
+     */
+    private fun drawBoxedLineGroups(canvas: Canvas, lines: List<TextLine>) {
+        if (lines.none { it.borderSides != 0 }) return
+        val density = resources.displayMetrics.density
+        val pad = 8f * density
+        val desiredRadius = (textSizePxValue * 0.85f).coerceAtLeast(10f * density)
+        val stroke = (2.4f * density).coerceAtLeast(1.5f)
+        boxBorderPaint.color = textColor
+        val contentW = (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)
+        val contentH = (height - paddingTop - paddingBottom).toFloat().coerceAtLeast(1f)
+        var i = 0
+        while (i < lines.size) {
+            val sides = lines[i].borderSides
+            if (sides == 0) {
+                i++
+                continue
+            }
+            val startIdx = i
+            while (i < lines.size && lines[i].borderSides == sides) i++
+            val group = lines.subList(startIdx, i)
+            val mode = group.first().layoutMode
+            val rect = when (mode) {
+                M9LayoutMode.HORIZONTAL -> RectF(
+                    pad * 0.5f,
+                    (group.minOf { it.crossStart } - pad).coerceAtLeast(0f),
+                    (contentW - pad * 0.5f).coerceAtLeast(pad),
+                    (group.maxOf { it.crossEnd } + pad).coerceAtMost(contentH)
+                )
+                M9LayoutMode.VERTICAL -> RectF(
+                    (group.minOf { it.lineTop } - pad).coerceAtLeast(0f),
+                    (group.minOf { it.crossStart } - pad).coerceAtLeast(0f),
+                    (group.maxOf { it.lineBottom } + pad).coerceAtMost(contentW),
+                    (group.maxOf { it.crossEnd } + pad).coerceAtMost(contentH)
+                )
+            }
+            val r = desiredRadius.coerceAtMost(minOf(rect.width(), rect.height()) * 0.5f)
+            val bwTop = if ((sides and EPUB_BORDER_TOP) != 0) stroke else 0f
+            val bwBottom = if ((sides and EPUB_BORDER_BOTTOM) != 0) stroke else 0f
+            val bwLeft = if ((sides and EPUB_BORDER_LEFT) != 0) stroke else 0f
+            val bwRight = if ((sides and EPUB_BORDER_RIGHT) != 0) stroke else 0f
+            boxInnerRect.set(
+                rect.left + bwLeft,
+                rect.top + bwTop,
+                (rect.right - bwRight).coerceAtLeast(rect.left + bwLeft),
+                (rect.bottom - bwBottom).coerceAtLeast(rect.top + bwTop)
+            )
+            boxInnerRadii[0] = (r - bwLeft).coerceAtLeast(0f)
+            boxInnerRadii[1] = (r - bwTop).coerceAtLeast(0f)
+            boxInnerRadii[2] = (r - bwRight).coerceAtLeast(0f)
+            boxInnerRadii[3] = (r - bwTop).coerceAtLeast(0f)
+            boxInnerRadii[4] = (r - bwRight).coerceAtLeast(0f)
+            boxInnerRadii[5] = (r - bwBottom).coerceAtLeast(0f)
+            boxInnerRadii[6] = (r - bwLeft).coerceAtLeast(0f)
+            boxInnerRadii[7] = (r - bwBottom).coerceAtLeast(0f)
+
+            boxOuterPath.reset()
+            boxOuterPath.addRoundRect(rect, r, r, Path.Direction.CW)
+            boxInnerPath.reset()
+            boxInnerPath.addRoundRect(boxInnerRect, boxInnerRadii, Path.Direction.CW)
+            boxOuterPath.op(boxInnerPath, Path.Op.DIFFERENCE)
+            canvas.drawPath(boxOuterPath, boxBorderPaint)
+        }
     }
 
     private fun drawHorizontalUnderline(canvas: Canvas, line: TextLine) {

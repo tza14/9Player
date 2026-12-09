@@ -9,9 +9,8 @@ internal data class LoadedDictionary(
     val dictionaryType: String = "Term",
     /** 这本词典实际写入了哪些类型目录（混合包会有多个）；[dictionaryType] 只是其中第一个。 */
     val types: List<String> = emptyList(),
-    val entries: List<DictionaryEntry>,
     val stylesCss: String? = null,
-    val entryCount: Int = entries.size
+    val entryCount: Int = 0
 )
 
 internal data class DictionaryEntry(
@@ -22,30 +21,6 @@ internal data class DictionaryEntry(
     val frequency: String?,
     val dictionary: String
 )
-
-internal data class DictionarySearchResult(
-    val entry: DictionaryEntry,
-    val score: Int,
-    val matchedLength: Int = 0,
-    val sourceCacheKey: String = ""
-)
-
-internal fun compareDictionarySearchPriority(
-    a: DictionarySearchResult,
-    b: DictionarySearchResult
-): Int {
-    val byMatchedLength = a.matchedLength.compareTo(b.matchedLength)
-    if (byMatchedLength != 0) return byMatchedLength
-    val byScore = a.score.compareTo(b.score)
-    if (byScore != 0) return byScore
-    val byTermLength = a.entry.term.length.compareTo(b.entry.term.length)
-    if (byTermLength != 0) return byTermLength
-    return b.entry.term.compareTo(a.entry.term)
-}
-
-internal fun DictionarySearchResult.isHigherPriorityThan(other: DictionarySearchResult): Boolean {
-    return compareDictionarySearchPriority(this, other) > 0
-}
 
 internal data class MinedCard(
     val word: String,
@@ -58,7 +33,6 @@ internal data class MinedCard(
     val dictionaryCss: String?,
     val dictionaryMedia: List<MinedDictionaryMedia> = emptyList(),
     val glossaryFirstHtml: String? = null,
-    val glossaryByDictionary: List<MinedDictionaryGlossary> = emptyList(),
     val pitch: String?,
     val frequency: String?,
     val cueStartMs: Long,
@@ -73,10 +47,4 @@ internal data class MinedDictionaryMedia(
     val dictionary: String,
     val path: String,
     val filename: String,
-)
-
-internal data class MinedDictionaryGlossary(
-    val dictionaryName: String,
-    val definitions: List<String>,
-    val dictionaryCss: String? = null
 )

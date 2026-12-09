@@ -1,7 +1,10 @@
 package moe.tekuza.m9player
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -49,7 +52,6 @@ import moe.tekuza.m9player.ui.theme.TsetTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class AnkiSettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -128,8 +130,6 @@ private val LAPIS_DEFAULT_FIELD_TEMPLATES = mapOf(
     "MiscInfo" to "{book-title}"
 )
 
-private const val ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY = "anki_model_template_snapshots_json"
-private const val ANKI_EXPORT_PREFS_NAME = "anki_export_config"
 private const val ANKI_CONFIG_LOG_TAG = "AnkiConfig"
 
 @Composable
@@ -172,7 +172,6 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
     }
     var ankiLoading by remember { mutableStateOf(false) }
     var ankiError by remember { mutableStateOf<String?>(null) }
-    var awaitingExternalAnkiPermission by remember { mutableStateOf(false) }
     var duplicateCheckEnabled by remember { mutableStateOf(true) }
     var duplicateScope by remember { mutableStateOf("deck") }
     var duplicateAction by remember { mutableStateOf("prevent") }
@@ -180,16 +179,25 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
     var lookupRangeSelectionEnabled by remember { mutableStateOf(false) }
     var showClearFieldTemplatesConfirm by remember { mutableStateOf(false) }
     var showApplyLapisDefaultsConfirm by remember { mutableStateOf(false) }
+    var availabilityRefreshTick by remember { mutableStateOf(0) }
 
     val requestAnkiPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             ankiPermissionGranted = granted || hasAnkiReadWritePermission(context)
+            availabilityRefreshTick += 1
+            if (ankiPermissionGranted) {
+                ankiError = null
+            } else {
+                ankiError = context.getString(R.string.anki_permission_denied_hint)
+            }
         }
     val requestExternalAnkiPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            awaitingExternalAnkiPermission = false
             ankiPermissionGranted = hasAnkiReadWritePermission(context)
-            if (!ankiPermissionGranted) {
+            availabilityRefreshTick += 1
+            if (ankiPermissionGranted) {
+                ankiError = null
+            } else {
                 ankiError = ankiAvailabilityUiMessage(context, requirePermission = true)
             }
         }
@@ -381,13 +389,17 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    DisposableEffect(context, awaitingExternalAnkiPermission) {
+    DisposableEffect(context) {
         val activity = context as? AppCompatActivity
         val observer = activity?.let {
             androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && awaitingExternalAnkiPermission) {
-                    awaitingExternalAnkiPermission = false
-                    ankiPermissionGranted = hasAnkiReadWritePermission(context)
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    val grantedNow = hasAnkiReadWritePermission(context)
+                    ankiPermissionGranted = grantedNow
+                    if (grantedNow) {
+                        ankiError = null
+                    }
+                    availabilityRefreshTick += 1
                 }
             }
         }
@@ -468,7 +480,9 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val availabilityState = detectAnkiAvailability(context, requirePermission = true)
+                val availabilityState = remember(availabilityRefreshTick, ankiPermissionGranted) {
+                    detectAnkiAvailability(context, requirePermission = true)
+                }
                 val statusText = when (availabilityState) {
                     AnkiAvailabilityState.NOT_INSTALLED -> stringResource(R.string.anki_not_installed)
                     AnkiAvailabilityState.API_UNAVAILABLE -> stringResource(R.string.anki_api_unavailable)
@@ -479,18 +493,33 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
                 Text(statusText)
 
                 if (availabilityState == AnkiAvailabilityState.PERMISSION_MISSING) {
-                    OutlinedButton(
-                        onClick = {
-                            val launchedIntent = createAnkiPermissionRequestIntent(context)
-                            if (launchedIntent != null) {
-                                awaitingExternalAnkiPermission = true
-                                requestExternalAnkiPermissionLauncher.launch(launchedIntent)
-                            } else {
-                                requestAnkiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val launchedIntent = createAnkiPermissionRequestIntent(context)
+                                if (launchedIntent != null) {
+                                    requestExternalAnkiPermissionLauncher.launch(launchedIntent)
+                                } else {
+                                    requestAnkiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION)
+                                }
                             }
+                        ) {
+                            Text(stringResource(R.string.anki_access_button_request))
                         }
-                    ) {
-                        Text(stringResource(R.string.anki_access_button_request))
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        ) {
+                            Text(stringResource(R.string.anki_open_app_settings_button))
+                        }
                     }
                 } else if (availabilityState == AnkiAvailabilityState.API_UNAVAILABLE) {
                     OutlinedButton(
@@ -688,49 +717,6 @@ private fun AnkiSettingsScreen(onBack: () -> Unit) {
         }
         }
     }
-}
-
-private fun loadAnkiModelTemplateSnapshots(context: Context): Map<String, Map<String, String>> {
-    val raw = context.getSharedPreferences(ANKI_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY, null)
-        ?: return emptyMap()
-    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
-    val snapshots = linkedMapOf<String, Map<String, String>>()
-    val modelKeys = root.keys()
-    while (modelKeys.hasNext()) {
-        val modelName = modelKeys.next().trim()
-        if (modelName.isBlank()) continue
-        val fieldsObj = root.optJSONObject(modelName) ?: continue
-        val fields = linkedMapOf<String, String>()
-        val fieldKeys = fieldsObj.keys()
-        while (fieldKeys.hasNext()) {
-            val fieldName = fieldKeys.next().trim()
-            if (fieldName.isBlank()) continue
-            fields[fieldName] = fieldsObj.optString(fieldName).trim()
-        }
-        snapshots[modelName] = fields
-    }
-    return snapshots
-}
-
-private fun saveAnkiModelTemplateSnapshots(
-    context: Context,
-    snapshots: Map<String, Map<String, String>>
-) {
-    val root = JSONObject()
-    snapshots.forEach { (modelName, fields) ->
-        if (modelName.isBlank()) return@forEach
-        val fieldsObj = JSONObject()
-        fields.forEach { (fieldName, template) ->
-            if (fieldName.isBlank()) return@forEach
-            fieldsObj.put(fieldName, template)
-        }
-        root.put(modelName, fieldsObj)
-    }
-    context.getSharedPreferences(ANKI_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY, root.toString())
-        .apply()
 }
 
 private fun resolveImportedDictionaryNamesForAnki(context: Context): List<String> {

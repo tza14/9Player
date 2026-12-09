@@ -7,7 +7,7 @@ import org.json.JSONObject
 private const val LEGADO_READER_MATCH_LOG_TAG = "LegadoReaderMatch"
 private const val LEGADO_READER_MATCH_PREFS = "legado_reader_match_store"
 private const val LEGADO_READER_MATCH_KEY = "payload_json"
-private const val LEGADO_READER_MATCH_VERSION = 1
+private const val LEGADO_READER_MATCH_VERSION = 2
 
 internal data class LegadoReaderMatchSnapshot(
     val matches: List<EbookCueMatch>,

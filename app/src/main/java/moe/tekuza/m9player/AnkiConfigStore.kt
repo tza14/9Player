@@ -29,6 +29,7 @@ internal sealed interface AnkiCatalogLoadResult {
 
 private const val ANKI_PREFS_NAME = "anki_export_config"
 private const val ANKI_KEY_STATE = "anki_state_json"
+private const val ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY = "anki_model_template_snapshots_json"
 private const val ANKI_CONFIG_LOG_TAG = "AnkiConfig"
 internal const val DEFAULT_ANKI_TAG = "⑨"
 
@@ -215,25 +216,46 @@ private fun explainAnkiCatalogLoadFailure(context: Context, error: Throwable): S
     }
 }
 
-internal fun buildCurrentAnkiExportConfigOrNull(
-    deckName: String,
-    modelName: String,
-    tags: String,
-    models: List<AnkiModelTemplate>,
-    fieldTemplates: Map<String, String>,
-    defaultDeckName: String = "Default"
-): AnkiExportConfig? {
-    if (modelName.isBlank()) return null
-    val model = models.firstOrNull { it.name == modelName } ?: return null
-    val templates = model.fields.associateWith { field ->
-        fieldTemplates[field].orEmpty()
+internal fun loadAnkiModelTemplateSnapshots(context: Context): Map<String, Map<String, String>> {
+    val raw = context.getSharedPreferences(ANKI_PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY, null)
+        ?: return emptyMap()
+    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+    val snapshots = linkedMapOf<String, Map<String, String>>()
+    val modelKeys = root.keys()
+    while (modelKeys.hasNext()) {
+        val modelName = modelKeys.next().trim()
+        if (modelName.isBlank()) continue
+        val fieldsObj = root.optJSONObject(modelName) ?: continue
+        val fields = linkedMapOf<String, String>()
+        val fieldKeys = fieldsObj.keys()
+        while (fieldKeys.hasNext()) {
+            val fieldName = fieldKeys.next().trim()
+            if (fieldName.isBlank()) continue
+            fields[fieldName] = fieldsObj.optString(fieldName).trim()
+        }
+        snapshots[modelName] = fields
     }
-    return AnkiExportConfig(
-        deckName = deckName.ifBlank { defaultDeckName },
-        modelName = model.name,
-        fieldTemplates = templates,
-        tags = parseAnkiTags(tags),
-        model = model
-    )
+    return snapshots
+}
+
+internal fun saveAnkiModelTemplateSnapshots(
+    context: Context,
+    snapshots: Map<String, Map<String, String>>
+) {
+    val root = JSONObject()
+    snapshots.forEach { (modelName, fields) ->
+        if (modelName.isBlank()) return@forEach
+        val fieldsObj = JSONObject()
+        fields.forEach { (fieldName, template) ->
+            if (fieldName.isBlank()) return@forEach
+            fieldsObj.put(fieldName, template)
+        }
+        root.put(modelName, fieldsObj)
+    }
+    context.getSharedPreferences(ANKI_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(ANKI_MODEL_TEMPLATE_SNAPSHOTS_KEY, root.toString())
+        .apply()
 }
 

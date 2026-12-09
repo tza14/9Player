@@ -230,15 +230,12 @@
     <string name="reader_chapter_source_m4b_unavailable">現在の音声には利用できる M4B 章がないため、本の章に戻しました</string>
     <string name="reader_ebook_not_ready">ebook はまだ読み込み中です</string>
     <string name="reader_match_title">マッチ</string>
-    <string name="reader_match_start">マッチ開始</string>
     <string name="reader_match_in_progress">マッチ中...</string>
-    <string name="reader_match_failed">マッチ失敗：%1$s</string>
     <string name="reader_match_summary_unmatched">現在の SRT：%1$d 件、まだ未マッチ</string>
     <string name="reader_match_summary_matched">マッチ率 %1$s、%2$d/%3$d 件をマッチ済み</string>
     <string name="reader_match_highlight_color">再生中枠の色</string>
     <string name="reader_srt_parse_failed_detail">SRT から字幕を解析できませんでした。標準的な .srt ファイルか確認してください。</string>
     <string name="reader_srt_load_failed">SRT 読み込み失敗：%1$s</string>
-    <string name="reader_match_search_window">Search Window: %1$d</string>
     <string name="reader_simulated_reading_title">追読シミュレーション</string>
     <string name="reader_simulated_reading_switch">スイッチ</string>
     <string name="reader_simulated_reading_start_date">開始日</string>

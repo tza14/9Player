@@ -170,7 +170,6 @@ import java.io.File
 import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.util.Locale
-import org.json.JSONObject
 import kotlin.math.abs
 
 private const val BOOK_READER_PERMISSION_REQUEST_CODE = 21_001
@@ -2290,37 +2289,23 @@ private fun BookReaderScreen(
                 "bookHoshiExport rawContentLen=${content.length} rawPrefix=${content.take(120)}"
             }
             val success = runCatching {
-                val payload = runCatching { JSONObject(content) }.getOrNull() ?: run {
-                    logDebug("AnkiExportDebug") { "bookHoshiExport payloadParseFailed" }
+                val mined = parseHoshiMinePayload(content) ?: run {
+                    logDebug("AnkiExportDebug") { "bookHoshiExport payloadParseOrExpressionFailed" }
                     return@runCatching false
                 }
-                val expression = payload.optString("expression").trim().ifBlank {
-                    payload.optString("matched").trim()
-                }
-                if (expression.isBlank()) {
-                    logDebug("AnkiExportDebug") {
-                        "bookHoshiExport expressionBlank payloadKeys=${payload.keys().asSequence().joinToString(",")}"
-                    }
-                    return@runCatching false
-                }
-                val reading = payload.optString("reading").trim().takeIf { it.isNotBlank() }
-                val glossary = payload.optString("glossary").trim().ifBlank {
-                    payload.optString("glossaryFirst").trim().ifBlank { expression }
-                }
-                val frequency = payload.optString("frequenciesHtml").trim().ifBlank {
-                    payload.optString("freqHarmonicRank").trim()
-                }
-                val pitch = payload.optString("pitchCategories").trim().ifBlank {
-                    payload.optString("pitchPositions").trim()
-                }
-                val primaryDictionaryName = payload.optString("selectedDictionary").trim()
-                val dictionaryMedia = parseLookupDictionaryMedia(payload)
+                val expression = mined.expression
+                val reading = mined.reading
+                val glossary = mined.glossary
+                val frequency = mined.frequency
+                val pitch = mined.pitch
+                val primaryDictionaryName = mined.selectedDictionary
+                val dictionaryMedia = mined.dictionaryMedia
                 val cueIndex = hoshiLookupSelectionCueIndex ?: activeCueIndex
                 val sourceCue = cueIndex.takeIf { it in cues.indices }?.let { cues[it] }
                 val cueText = sourceCue?.text?.trim()?.takeIf { it.isNotBlank() }
                     ?: title.trim().ifBlank { expression }
                 val baseCue = sourceCue ?: ReaderSubtitleCue(startMs = 0L, endMs = 0L, text = cueText)
-                val popupSelectionText = payload.optString("popupSelectionText").trim().takeIf { it.isNotBlank() }
+                val popupSelectionText = mined.popupSelectionText
                     ?: hoshiLookupSelectionRange?.let { range ->
                         val start = range.first.coerceIn(0, baseCue.text.length)
                         val endExclusive = (range.last + 1).coerceIn(start, baseCue.text.length)
@@ -2382,16 +2367,9 @@ private fun BookReaderScreen(
                             audioUri = audioUri,
                             lookupAudioUri = preparedLookupAudio?.uri,
                             bookTitle = title,
-                            entry = DictionaryEntry(
-                                term = expression,
-                                reading = reading,
-                                definitions = listOf(glossary),
-                                pitch = pitch.ifBlank { null },
-                                frequency = frequency.ifBlank { null },
-                                dictionary = primaryDictionaryName.ifBlank { expression }
-                            ),
+                            entry = mined.toDictionaryEntry(),
                             definition = glossary,
-                            glossaryFirstHtml = payload.optString("glossaryFirst").trim().takeIf { it.isNotBlank() },
+                            glossaryFirstHtml = mined.glossaryFirstHtml,
                             dictionaryCss = dictionaryCssByName[primaryDictionaryName],
                             dictionaryMedia = dictionaryMedia,
                             popupSelectionText = popupSelectionText,
@@ -5803,30 +5781,6 @@ private fun ReaderLookupAnchor?.toSelectionRects(density: Float): List<ReaderSel
         .orEmpty()
 }
 
-private fun ReaderLookupAnchor?.expandForSelectionText(
-    selectionText: String?,
-    writingMode: FloatingSubtitleWritingMode? = null
-): ReaderLookupAnchor? {
-    val anchor = this ?: return null
-    if (writingMode != FloatingSubtitleWritingMode.VERTICAL_RTL) return anchor
-    val rects = anchor.rects.filter { !it.isEmpty }
-    if (rects.size != 1) return anchor
-    val text = selectionText?.trim().orEmpty()
-    val textLength = text.length.coerceAtMost(12)
-    if (textLength <= 1) return anchor
-    val rect = rects.first()
-    val charHeight = (rect.bottom - rect.top).coerceAtLeast(1f)
-    val extra = (textLength - 1).coerceAtLeast(0)
-    val verticalExtra = (extra * charHeight * 0.5f).coerceAtLeast(0f)
-    val expanded = Rect(
-        left = rect.left - 3f,
-        top = rect.top - verticalExtra - 4f,
-        right = rect.right + 3f,
-        bottom = rect.bottom + verticalExtra + 4f
-    )
-    return ReaderLookupAnchor(rects = listOf(expanded))
-}
-
 private val HOSHI_SENTENCE_DELIMITERS = setOf('\u3002', '\uFF01', '\uFF1F', '.', '!', '?', '\n', '\r')
 private val HOSHI_TRAILING_SENTENCE_CHARS = setOf(
     '\u3002', '、', '\uFF01', '\uFF1F', '…', '‥',
@@ -6185,9 +6139,9 @@ private fun appendParsedSrtBlock(
     val parts = timingLine.split("-->")
     if (parts.size < 2) return
 
-    val start = parseBookSrtTimestamp(parts[0].trim()) ?: return
+    val start = parseSrtTimestampMs(parts[0].trim()) ?: return
     val endToken = parts[1].trim().substringBefore(' ')
-    val end = parseBookSrtTimestamp(endToken) ?: return
+    val end = parseSrtTimestampMs(endToken) ?: return
 
     val cueTextRaw = lines.drop(timingLineIndex + 1).joinToString("\n").trim()
     val cueText = Html.fromHtml(cueTextRaw, Html.FROM_HTML_MODE_LEGACY).toString().trim()
@@ -6227,24 +6181,6 @@ private fun openReaderInputStream(contentResolver: ContentResolver, uri: Uri): I
     if (direct != null) return direct
     val pfd = runCatching { contentResolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return null
     return ParcelFileDescriptor.AutoCloseInputStream(pfd)
-}
-
-private fun parseBookSrtTimestamp(raw: String): Long? {
-    val normalized = raw.trim().replace(',', '.')
-    val parts = normalized.split(':')
-    if (parts.size != 3) return null
-
-    val hour = parts[0].toLongOrNull() ?: return null
-    val minute = parts[1].toLongOrNull() ?: return null
-
-    val secParts = parts[2].split('.')
-    if (secParts.isEmpty()) return null
-
-    val second = secParts[0].toLongOrNull() ?: return null
-    val millisecondPart = secParts.getOrNull(1) ?: "0"
-    val millisecond = millisecondPart.padEnd(3, '0').take(3).toLongOrNull() ?: return null
-
-    return (((hour * 60 + minute) * 60) + second) * 1000 + millisecond
 }
 
 private fun findBookCueIndexAtTime(cues: List<ReaderSubtitleCue>, timeMs: Long): Int {

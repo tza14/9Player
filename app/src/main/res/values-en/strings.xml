@@ -26,7 +26,6 @@
     <string name="shelf_uncategorized">Uncategorized</string>
     <string name="shelf_book_count">%1$d books</string>
     <string name="shelf_empty_hint">No books yet. Create a shelf below, or import from Home.</string>
-    <string name="shelf_drop_to">Move to “%1$s”</string>
     <string name="shelf_add_shelf">New shelf</string>
     <string name="shelf_add">Add</string>
     <string name="shelf_new_shelf_menu">New shelf…</string>
@@ -45,6 +44,12 @@
     <string name="shelf_status_deleted">Deleted shelf “%1$s”; its books are now Uncategorized.</string>
     <string name="shelf_status_moved">Moved %1$d books to “%2$s”.</string>
     <string name="shelf_status_moved_unshelved">Moved %1$d books to Uncategorized.</string>
+    <string name="shelf_add_to_home">Show on Home</string>
+    <string name="shelf_in_home_badge">On Home</string>
+    <string name="shelf_status_added_to_home">Shown %1$d books on Home.</string>
+    <string name="shelf_status_already_in_home">Selected books are already on Home.</string>
+    <string name="shelf_status_removed_from_home">Removed %1$d books from Home.</string>
+    <string name="delete_books_remove_from_home">Remove from Home</string>
     <string name="settings_shelf_library_title">Shelf library</string>
     <string name="add_book_import_to_home">Also add to Home</string>
     <string name="add_book_import_to_shelf">Import into “%1$s”</string>
@@ -201,6 +206,7 @@
     <string name="reader_no_next_page">This is the last page</string>
     <string name="reader_page_loading">Laying out…</string>
     <string name="reader_no_prev_page">This is the first page</string>
+    <string name="reader_link_returned">Returned to previous position</string>
     <string name="dictionary_import_stage_done">Done</string>
     <string name="dictionary_display_settings">Display settings</string>
     <string name="dictionary_stroke_font_title">Stroke-order font</string>
@@ -340,7 +346,6 @@
     <string name="error_read_source_file_failed">Unable to read source file: %1$s</string>
     <string name="error_write_target_file_failed">Unable to write target file: %1$s</string>
     <string name="collection_play_missing_book">No matched book audio for this collection item.</string>
-    <string name="status_anki_fields_empty">All field variables are empty. Configure at least one marker in Settings &gt; Anki.</string>
     <string name="chapter_label_number">Chapter %1$d</string>
     <string name="import_mode_title">Import mode</string>
     <string name="import_mode_first_launch_message">Choose the import behavior on first install: automatically move books into the audiobook folder or not.</string>
@@ -597,6 +602,8 @@
     <string name="anki_load_failed">Failed to load Anki decks/models</string>
     <string name="anki_access_granted">Anki access: granted</string>
     <string name="anki_access_button_request">Authorize Anki access</string>
+    <string name="anki_open_app_settings_button">App settings</string>
+    <string name="anki_permission_denied_hint">Anki permission was denied. If no prompt appears, open App settings to grant it manually.</string>
     <string name="anki_open_app_button">Open AnkiDroid</string>
     <string name="anki_refresh_catalog">Refresh decks/models</string>
     <string name="anki_error_prefix">Anki error: %1$s</string>

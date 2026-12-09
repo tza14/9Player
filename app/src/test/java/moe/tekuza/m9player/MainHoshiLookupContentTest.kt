@@ -6,25 +6,6 @@ import org.junit.Test
 
 class MainHoshiLookupContentTest {
     @Test
-    fun findsFirstCandidateWithLookupHit() {
-        val hit = findFirstLookupScanHit("「ねえ待って！」") { query ->
-            if (query == "待って") listOf(query) else emptyList()
-        }
-
-        assertEquals("待って", hit?.first?.text)
-        assertEquals(listOf("待って"), hit?.second)
-    }
-
-    @Test
-    fun returnsNullWhenNoCandidateHits() {
-        val hit = findFirstLookupScanHit("？！") { query ->
-            listOf(query)
-        }
-
-        assertNull(hit)
-    }
-
-    @Test
     fun buildsMatchedRangeFromSentenceOffset() {
         val range = matchedRangeFromSentenceOffset(
             sentence = "短い人生でしたが",

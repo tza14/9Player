@@ -150,6 +150,7 @@ internal fun ClearCollectionsDialog(
 internal fun DeleteBooksConfirmDialog(
     deleteSourceFiles: Boolean,
     onDeleteSourceFilesChange: (Boolean) -> Unit,
+    onRemoveFromHome: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -177,8 +178,15 @@ internal fun DeleteBooksConfirmDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
-                Text(stringResource(R.string.common_delete))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onRemoveFromHome != null) {
+                    OutlinedButton(onClick = onRemoveFromHome) {
+                        Text(stringResource(R.string.delete_books_remove_from_home))
+                    }
+                }
+                Button(onClick = onConfirm) {
+                    Text(stringResource(R.string.common_delete))
+                }
             }
         }
     )

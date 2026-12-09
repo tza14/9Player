@@ -53,6 +53,9 @@ internal data class EbookChapter(
     val sourcePath: String? = null,
     val images: Map<Int, EbookImageRef> = emptyMap(),
     val rubySpans: List<EbookRubySpan> = emptyList(),
+    val styleSpans: List<EbookTextStyleSpan> = emptyList(),
+    val linkSpans: List<EbookLinkSpan> = emptyList(),
+    val anchorOffsets: Map<String, Int> = emptyMap(),
     val isVolume: Boolean = false,
     /**
      * 目录里的层级（0 = 顶层），只用于目录缩进。
@@ -226,7 +229,8 @@ internal data class EbookImageRef(
     val mediaType: String?,
     val bytes: ByteArray? = null,
     val filePath: String? = null,
-    val origin: EbookImageOrigin = EbookImageOrigin.INLINE
+    val origin: EbookImageOrigin = EbookImageOrigin.INLINE,
+    val isInline: Boolean = false
 ) {
     fun readBytes(): ByteArray? =
         bytes ?: filePath?.let { path -> File(path).takeIf { it.isFile }?.readBytes() }
@@ -271,7 +275,7 @@ internal fun shouldSkipEbookCueForMatching(cue: EbookSrtCue): Boolean {
     return shouldSkipEbookCueForMatching(cue, cue.text.filteredReaderCodePoints())
 }
 
-private fun shouldSkipEbookCueForMatching(cue: EbookSrtCue, filteredText: List<Int>): Boolean {
+private fun shouldSkipEbookCueForMatching(cue: EbookSrtCue, filteredText: IntArray): Boolean {
     return filteredText.isEmpty() || (cue.text.startsWith("＊") && filteredText.size < 5)
 }
 
@@ -306,115 +310,445 @@ internal suspend fun parseEbookSrt(
     parseEbookSrtText(raw)
 }
 
+private const val MATCH_ANCHOR_CUE_SCAN_LIMIT = 32
+private const val MATCH_ANCHOR_LEADING_CUE_LIMIT = 4
+private const val MATCH_ANCHOR_LONGEST_CUE_LIMIT = 8
+private const val MATCH_ANCHOR_VALIDATION_CUE_LIMIT = 64
+private const val MATCH_ANCHOR_MINIMUM_CUE_LENGTH = 6
+private const val MATCH_MAX_OCCURRENCES_PER_ANCHOR_CUE = 16
+private const val MATCH_MAX_ANCHOR_CANDIDATES = 128
+private const val MATCH_LOCAL_SEARCH_WINDOW = 128
+private const val MATCH_RESYNC_FAILURE_COUNT = 3
+private const val MATCH_RESYNC_CUE_SCAN_LIMIT = 96
+private const val MATCH_RESYNC_VALIDATION_CUE_LIMIT = 96
+private const val MATCH_RESYNC_SOURCE_WINDOW = 4_096
+
+private data class MatchChapterRange(
+    val chapterIndex: Int,
+    val start: Int,
+    val length: Int
+) {
+    val end: Int get() = start + length
+}
+
+private data class MatchCue(
+    val cue: EbookSrtCue,
+    val text: IntArray
+)
+
+private data class MatchAnchorScore(
+    val longestRun: Int,
+    val weightedCharacters: Int,
+    val matchedCues: Int,
+    val firstMatchedCue: Int
+)
+
+private data class PositionedCueMatch(
+    val cueIndex: Int,
+    val sourceIndex: Int,
+    val chapter: MatchChapterRange
+)
+
+private data class CoherentCueAlignment(
+    val start: Int,
+    val score: MatchAnchorScore,
+    val trustedRun: List<PositionedCueMatch>
+)
+
+private data class CueRecoveryPlan(
+    val matches: List<PositionedCueMatch>,
+    val nextCueIndex: Int,
+    val cursor: Int
+)
+
 internal fun matchEbookCuesData(
     document: EbookDocument,
-    cues: List<EbookSrtCue>,
-    searchWindow: Int = 200
+    cues: List<EbookSrtCue>
 ): EbookMatchData {
     val index = buildMatchingIndex(document)
-    val source = index.source.codePoints().toArray().toList()
-    val chapterRanges = index.chapterRanges
+    val source = index.source
+    val chapters = index.chapters
     val chapterMaps = index.chapterMaps
-
-    var cursor = 0
-    var minStart: Int? = null
-    cues.take(15).forEach { cue ->
-        if (cue.text.startsWith("＊")) return@forEach
-        val text = cue.text.filteredReaderCodePoints()
-        if (text.size < 6) return@forEach
-        val found = findCodePointText(source, text, start = 0, end = source.size) ?: return@forEach
-        minStart = minOf(minStart ?: found, found)
+    val matchCues = cues.map { cue ->
+        MatchCue(cue = cue, text = cue.text.filteredReaderCodePoints())
     }
-    minStart?.let { cursor = it }
+
+    val startAlignment = selectCoherentAlignment(
+        source = source,
+        chapters = chapters,
+        cues = matchCues,
+        sourceStart = 0,
+        sourceEnd = source.size,
+        cueStartIndex = 0,
+        cueScanLimit = MATCH_ANCHOR_CUE_SCAN_LIMIT,
+        validationCueLimit = MATCH_ANCHOR_VALIDATION_CUE_LIMIT,
+        allowShortCoherentRun = true
+    )
 
     val matches = mutableListOf<EbookCueMatch>()
-    var unmatched = 0
-    cues.forEachIndexed { cueIndex, cue ->
-        val text = cue.text.filteredReaderCodePoints()
-        if (shouldSkipEbookCueForMatching(cue, text)) {
-            unmatched += 1
-            return@forEachIndexed
-        }
-        val start = findCodePointText(
-            source = source,
-            text = text,
-            start = cursor,
-            end = minOf(source.size, cursor + text.size + searchWindow)
-        )
-        if (start == null) {
-            unmatched += 1
-            return@forEachIndexed
-        }
-        val end = start + text.size
-        val match = resolveCueMatch(
-            document = document,
-            cueIndex = cueIndex,
-            filteredStart = start,
-            filteredEndExclusive = end,
-            chapterRanges = chapterRanges,
-            chapterMaps = chapterMaps
-        )
-        if (match == null) {
-            unmatched += 1
-            return@forEachIndexed
-        }
-        matches += match
-        cursor = end
+    fun appendMatch(positioned: PositionedCueMatch) {
+        resolveCueMatch(document, positioned, matchCues[positioned.cueIndex].text.size, chapterMaps)
+            ?.let { matches += it }
     }
+    var cursor = 0
+    var cueIndex = 0
+    var unresolvedStartIndex: Int? = null
+    var searchableFailureCount = 0
+
+    startAlignment?.trustedRun?.firstOrNull()?.let { firstTrusted ->
+        alignAnchoredSegment(
+            source = source,
+            chapters = chapters,
+            cues = matchCues,
+            cueStartIndex = 0,
+            trustedRun = listOf(firstTrusted),
+            sourceStart = 0
+        ).forEach(::appendMatch)
+        cueIndex = firstTrusted.cueIndex + 1
+        cursor = firstTrusted.sourceIndex + matchCues[firstTrusted.cueIndex].text.size
+    }
+
+    while (cueIndex < matchCues.size) {
+        val (cue, chars) = matchCues[cueIndex]
+        if (shouldSkipEbookCueForMatching(cue, chars)) {
+            unresolvedStartIndex = unresolvedStartIndex ?: cueIndex
+            cueIndex += 1
+            continue
+        }
+        val found = findCodePointText(
+            source = source,
+            text = chars,
+            start = cursor,
+            end = minOf(source.size, cursor + chars.size + MATCH_LOCAL_SEARCH_WINDOW)
+        )
+        val chapter = found?.let { pos -> findChapterRange(chapters, pos, chars.size) }
+        if (found == null || chapter == null) {
+            unresolvedStartIndex = unresolvedStartIndex ?: cueIndex
+            cueIndex += 1
+            searchableFailureCount += 1
+            if (searchableFailureCount >= MATCH_RESYNC_FAILURE_COUNT) {
+                val recovery = selectRecoveryPlan(
+                    source = source,
+                    chapters = chapters,
+                    cues = matchCues,
+                    sourceStart = cursor,
+                    sourceEnd = minOf(source.size, cursor + MATCH_RESYNC_SOURCE_WINDOW),
+                    cueStartIndex = unresolvedStartIndex
+                )
+                if (recovery != null && recovery.cursor > cursor) {
+                    recovery.matches.forEach(::appendMatch)
+                    cueIndex = recovery.nextCueIndex
+                    cursor = recovery.cursor
+                }
+                unresolvedStartIndex = null
+                searchableFailureCount = 0
+            }
+            continue
+        }
+
+        unresolvedStartIndex = null
+        searchableFailureCount = 0
+        cursor = found + chars.size
+        appendMatch(PositionedCueMatch(cueIndex = cueIndex, sourceIndex = found, chapter = chapter))
+        cueIndex += 1
+    }
+
     return EbookMatchData(
         matches = matches,
-        unmatched = unmatched,
+        unmatched = cues.size - matches.size,
         totalCues = cues.size
     )
 }
 
-private data class EbookMatchingIndex(
-    val source: String,
-    val chapterMaps: List<FilteredTextMap>,
-    val chapterRanges: List<IntRange>
-) {
-    val sourceCodePointSize: Int get() = source.codePointCount(0, source.length)
+private fun isTrustedAnchorCue(cue: EbookSrtCue, text: IntArray): Boolean =
+    !cue.text.startsWith("＊") && text.size >= MATCH_ANCHOR_MINIMUM_CUE_LENGTH
+
+private fun selectCoherentAlignment(
+    source: IntArray,
+    chapters: List<MatchChapterRange>,
+    cues: List<MatchCue>,
+    sourceStart: Int,
+    sourceEnd: Int,
+    cueStartIndex: Int,
+    cueScanLimit: Int,
+    validationCueLimit: Int,
+    allowShortCoherentRun: Boolean
+): CoherentCueAlignment? {
+    val eligible = mutableListOf<IndexedValue<MatchCue>>()
+    val cueEnd = minOf(cues.size, cueStartIndex + cueScanLimit)
+    for (index in cueStartIndex until cueEnd) {
+        val cue = cues[index]
+        if (isTrustedAnchorCue(cue.cue, cue.text)) {
+            eligible += IndexedValue(index = index, value = cue)
+        }
+    }
+    if (eligible.isEmpty()) return null
+
+    val anchors = (
+        eligible.take(MATCH_ANCHOR_LEADING_CUE_LIMIT) +
+            eligible.sortedByDescending { it.value.text.size }.take(MATCH_ANCHOR_LONGEST_CUE_LIMIT)
+        ).distinctBy { it.index }
+    val candidates = linkedSetOf<Int>()
+    anchors.forEach { (_, cue) ->
+        var searchStart = sourceStart
+        var occurrenceCount = 0
+        while (
+            occurrenceCount < MATCH_MAX_OCCURRENCES_PER_ANCHOR_CUE &&
+            candidates.size < MATCH_MAX_ANCHOR_CANDIDATES
+        ) {
+            val found = findCodePointText(source, cue.text, start = searchStart, end = sourceEnd) ?: break
+            candidates += found
+            occurrenceCount += 1
+            searchStart = found + 1
+        }
+    }
+    if (candidates.isEmpty()) return null
+
+    val requiredRun = if (allowShortCoherentRun) minOf(3, eligible.size) else 3
+    return candidates
+        .map { candidate ->
+            val (score, trustedRun) = scoreAlignmentStart(
+                source = source,
+                chapters = chapters,
+                cues = cues,
+                start = candidate,
+                cueStartIndex = cueStartIndex,
+                validationCueLimit = validationCueLimit
+            )
+            CoherentCueAlignment(start = candidate, score = score, trustedRun = trustedRun)
+        }
+        .filter { alignment -> alignment.score.longestRun >= requiredRun }
+        .maxWithOrNull(
+            compareBy<CoherentCueAlignment>(
+                { it.score.longestRun },
+                { it.score.weightedCharacters },
+                { it.score.matchedCues },
+                { -it.score.firstMatchedCue },
+                { -it.start }
+            )
+        )
 }
+
+private fun scoreAlignmentStart(
+    source: IntArray,
+    chapters: List<MatchChapterRange>,
+    cues: List<MatchCue>,
+    start: Int,
+    cueStartIndex: Int,
+    validationCueLimit: Int
+): Pair<MatchAnchorScore, List<PositionedCueMatch>> {
+    var cursor = start
+    var longestRun = 0
+    var currentRun = 0
+    var weightedCharacters = 0
+    var matchedCues = 0
+    var firstMatchedCue = Int.MAX_VALUE
+    val currentRunMatches = mutableListOf<PositionedCueMatch>()
+    var longestRunMatches = emptyList<PositionedCueMatch>()
+
+    val cueEnd = minOf(cues.size, cueStartIndex + validationCueLimit)
+    for (cuePosition in cueStartIndex until cueEnd) {
+        val (cue, text) = cues[cuePosition]
+        if (!isTrustedAnchorCue(cue, text)) continue
+        val match = findCodePointText(
+            source = source,
+            text = text,
+            start = cursor,
+            end = minOf(source.size, cursor + text.size + MATCH_LOCAL_SEARCH_WINDOW)
+        )
+        val chapter = match?.let { pos -> findChapterRange(chapters, pos, text.size) }
+        if (match == null || chapter == null) {
+            currentRun = 0
+            currentRunMatches.clear()
+            continue
+        }
+
+        cursor = match + text.size
+        currentRun += 1
+        currentRunMatches += PositionedCueMatch(cueIndex = cuePosition, sourceIndex = match, chapter = chapter)
+        if (currentRun > longestRun) {
+            longestRun = currentRun
+            longestRunMatches = currentRunMatches.toList()
+        }
+        weightedCharacters += minOf(text.size, 24)
+        matchedCues += 1
+        firstMatchedCue = minOf(firstMatchedCue, cuePosition - cueStartIndex)
+    }
+
+    return MatchAnchorScore(
+        longestRun = longestRun,
+        weightedCharacters = weightedCharacters,
+        matchedCues = matchedCues,
+        firstMatchedCue = firstMatchedCue
+    ) to longestRunMatches
+}
+
+private fun selectRecoveryPlan(
+    source: IntArray,
+    chapters: List<MatchChapterRange>,
+    cues: List<MatchCue>,
+    sourceStart: Int,
+    sourceEnd: Int,
+    cueStartIndex: Int
+): CueRecoveryPlan? {
+    val alignment = selectCoherentAlignment(
+        source = source,
+        chapters = chapters,
+        cues = cues,
+        sourceStart = sourceStart,
+        sourceEnd = sourceEnd,
+        cueStartIndex = cueStartIndex,
+        cueScanLimit = MATCH_RESYNC_CUE_SCAN_LIMIT,
+        validationCueLimit = MATCH_RESYNC_VALIDATION_CUE_LIMIT,
+        allowShortCoherentRun = false
+    ) ?: return null
+    val trustedRun = alignment.trustedRun
+    if (trustedRun.isEmpty()) return null
+
+    val lastTrusted = trustedRun.last()
+    val recovered = alignAnchoredSegment(
+        source = source,
+        chapters = chapters,
+        cues = cues,
+        cueStartIndex = cueStartIndex,
+        trustedRun = trustedRun,
+        sourceStart = sourceStart
+    )
+    return CueRecoveryPlan(
+        matches = recovered,
+        nextCueIndex = lastTrusted.cueIndex + 1,
+        cursor = lastTrusted.sourceIndex + cues[lastTrusted.cueIndex].text.size
+    )
+}
+
+private fun alignAnchoredSegment(
+    source: IntArray,
+    chapters: List<MatchChapterRange>,
+    cues: List<MatchCue>,
+    cueStartIndex: Int,
+    trustedRun: List<PositionedCueMatch>,
+    sourceStart: Int
+): List<PositionedCueMatch> {
+    val trustedByCue = trustedRun.associateBy { it.cueIndex }
+    val lastTrustedCue = trustedRun.last().cueIndex
+    var cursor = sourceStart
+    val matches = mutableListOf<PositionedCueMatch>()
+
+    for (cueIndex in cueStartIndex..lastTrustedCue) {
+        val trusted = trustedByCue[cueIndex]
+        if (trusted != null) {
+            matches += trusted
+            cursor = trusted.sourceIndex + cues[cueIndex].text.size
+            continue
+        }
+
+        val matchCue = cues[cueIndex]
+        if (shouldSkipEbookCueForMatching(matchCue.cue, matchCue.text)) continue
+        val nextTrusted = trustedRun.firstOrNull { it.cueIndex > cueIndex } ?: continue
+        val unique = findUniqueCodePointText(
+            source = source,
+            text = matchCue.text,
+            chapters = chapters,
+            start = cursor,
+            end = nextTrusted.sourceIndex
+        ) ?: continue
+        matches += PositionedCueMatch(
+            cueIndex = cueIndex,
+            sourceIndex = unique.first,
+            chapter = unique.second
+        )
+        cursor = unique.first + matchCue.text.size
+    }
+    return matches
+}
+
+private fun findUniqueCodePointText(
+    source: IntArray,
+    text: IntArray,
+    chapters: List<MatchChapterRange>,
+    start: Int,
+    end: Int
+): Pair<Int, MatchChapterRange>? {
+    var searchStart = start
+    var found: Pair<Int, MatchChapterRange>? = null
+    while (searchStart < end) {
+        val position = findCodePointText(source = source, text = text, start = searchStart, end = end) ?: break
+        val chapter = findChapterRange(chapters, position, text.size)
+        if (chapter != null) {
+            if (found != null) return null
+            found = position to chapter
+        }
+        searchStart = position + 1
+    }
+    return found
+}
+
+private fun findChapterRange(
+    chapters: List<MatchChapterRange>,
+    position: Int,
+    textLength: Int
+): MatchChapterRange? {
+    var low = 0
+    var high = chapters.lastIndex
+    while (low <= high) {
+        val middle = (low + high) ushr 1
+        val chapter = chapters[middle]
+        when {
+            position < chapter.start -> high = middle - 1
+            position >= chapter.end -> low = middle + 1
+            position + textLength <= chapter.end -> return chapter
+            else -> return null
+        }
+    }
+    return null
+}
+
+private data class EbookMatchingIndex(
+    val source: IntArray,
+    val chapterMaps: List<FilteredTextMap>,
+    val chapters: List<MatchChapterRange>
+)
 
 private fun buildMatchingIndex(document: EbookDocument): EbookMatchingIndex {
     val chapterMaps = document.chapters.map { chapter ->
         buildFilteredTextMap(chapter.text)
     }
-    val source = StringBuilder()
-    val chapterRanges = mutableListOf<IntRange>()
-    var codePointStart = 0
-    chapterMaps.forEach { map ->
-        source.append(map.filtered)
-        val length = map.filtered.codePointCount(0, map.filtered.length)
-        chapterRanges += codePointStart until (codePointStart + length)
-        codePointStart += length
+    val chapterCodePoints = chapterMaps.map { it.filtered.codePoints().toArray() }
+    val chapters = mutableListOf<MatchChapterRange>()
+    var totalSize = 0
+    chapterCodePoints.forEachIndexed { index, codePoints ->
+        chapters += MatchChapterRange(chapterIndex = index, start = totalSize, length = codePoints.size)
+        totalSize += codePoints.size
+    }
+    val source = IntArray(totalSize)
+    var offset = 0
+    chapterCodePoints.forEach { codePoints ->
+        codePoints.copyInto(source, destinationOffset = offset)
+        offset += codePoints.size
     }
     return EbookMatchingIndex(
-        source = source.toString(),
+        source = source,
         chapterMaps = chapterMaps,
-        chapterRanges = chapterRanges
+        chapters = chapters
     )
 }
 
 private fun resolveCueMatch(
     document: EbookDocument,
-    cueIndex: Int,
-    filteredStart: Int,
-    filteredEndExclusive: Int,
-    chapterRanges: List<IntRange>,
+    positioned: PositionedCueMatch,
+    filteredLength: Int,
     chapterMaps: List<FilteredTextMap>
 ): EbookCueMatch? {
-    val chapterIndex = chapterRanges.indexOfFirst { filteredStart in it }
-    if (chapterIndex < 0 || filteredEndExclusive > chapterRanges[chapterIndex].last + 1) return null
-    val localStart = filteredStart - chapterRanges[chapterIndex].first
-    val localEnd = (filteredEndExclusive - chapterRanges[chapterIndex].first - 1).coerceAtLeast(localStart)
+    val chapterIndex = positioned.chapter.chapterIndex
+    val localStart = positioned.sourceIndex - positioned.chapter.start
+    val localEnd = (localStart + filteredLength - 1).coerceAtLeast(localStart)
     val map = chapterMaps[chapterIndex]
     val rawStart = map.rawIndices.getOrNull(localStart) ?: return null
     val rawEnd = (map.rawIndices.getOrNull(localEnd)?.let { index ->
         document.chapters[chapterIndex].text.offsetByCodePoints(index, 1)
     } ?: rawStart).coerceAtLeast(rawStart)
     return EbookCueMatch(
-        cueIndex = cueIndex,
+        cueIndex = positioned.cueIndex,
         chapterIndex = chapterIndex,
         rawStart = rawStart,
         rawEnd = rawEnd
@@ -544,6 +878,7 @@ private fun loadEpubDocumentFromZip(
     val basePath = opfPath.substringBeforeLast('/', missingDelimiterValue = "")
     val title = opf.title.ifBlank { fallbackTitle }
     val epubImages = buildEpubImageMap(entries, opf.manifest, basePath)
+    val styleSheet = buildEpubStyleSheet(entries, opf.manifest, basePath, preferredCharsetName)
     val tocEntries = buildEpubTocEntries(entries, opf, basePath, preferredCharsetName)
     val uncoveredLevels = inheritedUncoveredLevels(
         spinePaths = opf.spineIds.mapNotNull { id -> opf.manifest[id]?.let { resolveEpubPath(basePath, it.href) } },
@@ -561,7 +896,8 @@ private fun loadEpubDocumentFromZip(
                 imageResources = epubImages,
                 tocEntriesForFile = tocEntries.filter { it.path == path },
                 isFirstSpineItem = index == 0,
-                options = EpubChapterParseOptions(chapterDetailMode, uncoveredLevels[path] ?: 0)
+                options = EpubChapterParseOptions(chapterDetailMode, uncoveredLevels[path] ?: 0),
+                styleSheet = styleSheet
             )
         }.flatten().ifEmpty {
             htmlEntries(entries).mapIndexed { index, (path, bytes) ->
@@ -572,7 +908,8 @@ private fun loadEpubDocumentFromZip(
                     imageResources = epubImages,
                     tocEntriesForFile = emptyList(),
                     isFirstSpineItem = index == 0,
-                    options = EpubChapterParseOptions(chapterDetailMode, 0)
+                    options = EpubChapterParseOptions(chapterDetailMode, 0),
+                    styleSheet = styleSheet
                 )
             }.flatten().filter { it.text.isNotBlank() || it.isVolume }
         }
@@ -629,13 +966,14 @@ private fun loadEpubDocumentFromCache(
     val basePath = opfPath.substringBeforeLast('/', missingDelimiterValue = "")
     val title = opf.title.ifBlank { fallbackTitle }
     val epubImages = buildEpubImageMapFromCache(root, opf.manifest, basePath)
+    val styleSheet = buildEpubStyleSheetFromCache(root, opf.manifest, basePath, preferredCharsetName)
     val tocEntries = buildEpubTocEntriesFromCache(root, opf, basePath, preferredCharsetName)
     val uncoveredLevels = inheritedUncoveredLevels(
         spinePaths = opf.spineIds.mapNotNull { id -> opf.manifest[id]?.let { resolveEpubPath(basePath, it.href) } },
         tocEntries = tocEntries
     )
     // 每个 spine 文件是独立的一次"HTML→正文"转换（实测这步占首屏的大头，且原本串行）⇒ 并行做，
-    // 顺序由 invokeAll 保证（与串行结果一一对应）。共享的只有只读的 epubImages/tocEntries。
+    // 顺序由 invokeAll 保证（与串行结果一一对应）。共享的只有只读的 epubImages/tocEntries/styleSheet。
     val spineChapters: List<List<EbookChapter>> = run {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(
             Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
@@ -654,7 +992,8 @@ private fun loadEpubDocumentFromCache(
                         imageResources = epubImages,
                         tocEntriesForFile = tocEntries.filter { it.path == path },
                         isFirstSpineItem = index == 0,
-                        options = EpubChapterParseOptions(chapterDetailMode, uncoveredLevels[path] ?: 0)
+                        options = EpubChapterParseOptions(chapterDetailMode, uncoveredLevels[path] ?: 0),
+                        styleSheet = styleSheet
                     )
                 }
             }
@@ -674,7 +1013,8 @@ private fun loadEpubDocumentFromCache(
                     imageResources = epubImages,
                     tocEntriesForFile = emptyList(),
                     isFirstSpineItem = index == 0,
-                    options = EpubChapterParseOptions(chapterDetailMode, 0)
+                    options = EpubChapterParseOptions(chapterDetailMode, 0),
+                    styleSheet = styleSheet
                 )
             }.flatten().filter { it.text.isNotBlank() || it.isVolume }
         }
@@ -750,7 +1090,8 @@ private fun buildEpubChapterFromHtml(
     titleFromMarkup: Boolean,
     level: Int = 0,
     isGroup: Boolean = false,
-    mergesIntoPrevious: Boolean = false
+    mergesIntoPrevious: Boolean = false,
+    styleSheet: EpubStyleSheet = EpubStyleSheet.EMPTY
 ): EbookChapter {
     // "卷/大章节页"：目录结构上还有子条目的（isGroup）和标题形如"第三部分 …"的都算。
     // 两者必须用同一个判断，否则同样是"大章节"，一本书居中显示标题页、另一本
@@ -762,7 +1103,8 @@ private fun buildEpubChapterFromHtml(
         htmlBasePath = path.substringBeforeLast('/', missingDelimiterValue = ""),
         imageResources = imageResources,
         chapterTitle = title,
-        isVolumeChapter = isVolumeChapter
+        isVolumeChapter = isVolumeChapter,
+        styleSheet = styleSheet
     )
     return EbookChapter(
         title = title,
@@ -770,7 +1112,10 @@ private fun buildEpubChapterFromHtml(
         sourcePath = path,
         images = content.images,
         rubySpans = content.rubySpans,
-        isVolume = content.text.isBlank() && isVolumeChapter,
+        styleSpans = content.styleSpans,
+        linkSpans = content.linkSpans,
+        anchorOffsets = content.anchorOffsets,
+        isVolume = content.text.isBlank() && content.images.isEmpty() && isVolumeChapter,
         level = level,
         isGroup = isGroup,
         titleFromMarkup = titleFromMarkup,
@@ -799,7 +1144,8 @@ private fun buildEpubChaptersFromHtml(
     imageResources: Map<String, EpubImageResource>,
     tocEntriesForFile: List<EpubTocEntry>,
     isFirstSpineItem: Boolean,
-    options: EpubChapterParseOptions
+    options: EpubChapterParseOptions,
+    styleSheet: EpubStyleSheet = EpubStyleSheet.EMPTY
 ): List<EbookChapter> {
     // 只有**带锚点**的条目才对应一段；不带锚点的条目（例：part0007 的「第一章 幼年期」）
     // 是整文件的标题，用来给"锚点之前那一段"命名。
@@ -854,9 +1200,10 @@ private fun buildEpubChaptersFromHtml(
             // 标题段没有条目 ⇒ 用它继承到的层级（目录没覆盖的文件才需要）
             level = (entry ?: fileEntry)?.level ?: options.uncoveredLevel,
             isGroup = (entry ?: fileEntry)?.isGroup == true,
-            mergesIntoPrevious = mergesIntoPrevious
+            mergesIntoPrevious = mergesIntoPrevious,
+            styleSheet = styleSheet
         )
-        if (chapter.text.isNotBlank() || chapter.isVolume) {
+        if (chapter.text.isNotBlank() || chapter.isVolume || entry != null) {
             chapters += chapter.markImageOrigin(
                 isSectionTitlePage = entry != null || heading != null || fileEntry != null
             )
@@ -1140,16 +1487,31 @@ internal fun mergeSpinePartsIntoChapters(chapters: List<EbookChapter>): List<Ebo
     val result = mutableListOf<EbookChapter>()
     val pending = mutableListOf<EbookChapter>()
     chapters.forEach { chapter ->
+        val isLeadingTocAnchorPage = result.isEmpty() &&
+            !chapter.isVolume &&
+            chapter.titleFromMarkup &&
+            chapter.title.isNotBlank() &&
+            !GENERATED_FILENAME_TITLE_PATTERN.matches(chapter.title.trim())
         when {
-            // 既没有正文也没有图片的空页（封面/书名页等）：丢掉
-            chapter.hasNoReaderText() && chapter.images.isEmpty() && !chapter.isVolume -> Unit
-            // 纯图片页：攒起来，并入后面第一个正文章节的开头
-            chapter.hasNoReaderText() && chapter.images.isNotEmpty() -> pending += chapter
+            // 既没有正文也没有图片、且不是卷页或书首目录锚点页的空页：丢掉
+            chapter.hasNoReaderText() && chapter.images.isEmpty() && !chapter.isVolume && !isLeadingTocAnchorPage -> Unit
+            // 纯图片页或书首带目录标题的隐藏标题锚点页（如 part0000_split_000 仅含 display:none 标题）：
+            // 攒起来，交给后面紧跟的正文继承其目录身份。
+            chapter.hasNoReaderText() && (chapter.images.isNotEmpty() || isLeadingTocAnchorPage) -> pending += chapter
             // 无标题页（partXXXX）、或"目录为准"档里被压扁的章节文件（mergesIntoPrevious）：并入前一章末尾
             chapter.hasGeneratedTitle() || chapter.mergesIntoPrevious -> {
                 val previous = result.lastOrNull()
                 if (previous == null) {
-                    pending += chapter
+                    // pending 里若已有带真实目录标题的前置封面页（如《嫌われる勇気》part0000），
+                    // 此时遇到前言正文（foreword.xhtml）应直接结算为第一章，避免继续留在 pending 里
+                    // 把下一章（如 目次）一并吞掉。
+                    val titledPending = pending.firstOrNull { it.titleFromMarkup }
+                    if (titledPending != null) {
+                        result += mergeChapterParts(pending + chapter, titledPending)
+                        pending.clear()
+                    } else {
+                        pending += chapter
+                    }
                 } else {
                     result[result.lastIndex] =
                         mergeChapterParts(listOf(previous) + pending + chapter, previous)
@@ -1189,6 +1551,7 @@ private fun EbookChapter.hasGeneratedTitle(): Boolean {
     // 连 <title> 都没有的页：同样不该单独成章
     if (trimmed.isEmpty()) return true
     if (GENERATED_CHAPTER_TITLE_PATTERN.matches(trimmed)) return true
+    if (GENERATED_FILENAME_TITLE_PATTERN.matches(trimmed)) return true
     val fileStem = sourcePath?.substringAfterLast('/')?.substringBeforeLast('.')
     return fileStem != null && trimmed.equals(fileStem, ignoreCase = true)
 }
@@ -1196,6 +1559,12 @@ private fun EbookChapter.hasGeneratedTitle(): Boolean {
 /** calibre 等工具拆文件时生成的标题样式：part0004 / text0012 / chapter3 … */
 private val GENERATED_CHAPTER_TITLE_PATTERN = Regex(
     pattern = "^(part|text|split|index|chapter|ch|sec|section|page|pg|p|c)[-_]?\\d+$",
+    option = RegexOption.IGNORE_CASE
+)
+
+/** calibre 把原文件名直接塞进 `<title>` 时的样式：foreword.xhtml / titlepage.xhtml / ch1.html … */
+private val GENERATED_FILENAME_TITLE_PATTERN = Regex(
+    pattern = "^.+\\.(xhtml|html|htm|xml)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -1272,7 +1641,7 @@ internal fun findCrossedEbookImage(
         val start = if (chapterIndex == previousMatch.chapterIndex) previousMatch.rawEnd else 0
         val end = if (chapterIndex == currentMatch.chapterIndex) currentMatch.rawStart else Int.MAX_VALUE
         val imagePosition = chapter.images
-            .filterValues { image -> image.origin != EbookImageOrigin.SECTION_TITLE_PAGE }
+            .filterValues { image -> image.origin != EbookImageOrigin.SECTION_TITLE_PAGE && !image.isInline }
             .keys
             .asSequence()
             .filter { position -> position in start until end }
@@ -1292,6 +1661,9 @@ private fun mergeChapterParts(parts: List<EbookChapter>, identity: EbookChapter)
     val builder = StringBuilder()
     val images = linkedMapOf<Int, EbookImageRef>()
     val rubySpans = mutableListOf<EbookRubySpan>()
+    val styleSpans = mutableListOf<EbookTextStyleSpan>()
+    val linkSpans = mutableListOf<EbookLinkSpan>()
+    val anchorOffsets = linkedMapOf<String, Int>()
     parts.forEach { part ->
         if (builder.isNotEmpty() && part.text.isNotEmpty()) {
             builder.append("\n\n")
@@ -1299,12 +1671,20 @@ private fun mergeChapterParts(parts: List<EbookChapter>, identity: EbookChapter)
         val offset = builder.length
         part.images.forEach { (position, image) -> images[position + offset] = image }
         part.rubySpans.forEach { span -> rubySpans += span.shiftedBy(offset) }
+        part.styleSpans.forEach { span -> styleSpans += span.shiftedBy(offset) }
+        part.linkSpans.forEach { span -> linkSpans += span.shiftedBy(offset) }
+        part.anchorOffsets.forEach { (id, pos) -> anchorOffsets.putIfAbsent(id, pos + offset) }
         builder.append(part.text)
     }
+    val mergedText = builder.toString()
     return identity.copy(
-        text = builder.toString(),
+        text = mergedText,
         images = images,
-        rubySpans = rubySpans
+        rubySpans = rubySpans,
+        styleSpans = styleSpans,
+        linkSpans = linkSpans,
+        anchorOffsets = anchorOffsets,
+        isVolume = identity.isVolume && mergedText.isBlank() && images.isEmpty()
     )
 }
 
@@ -1356,6 +1736,8 @@ private fun htmlFiles(root: File): List<File> {
 private fun String.isReaderEpubEntry(): Boolean {
     return equals("META-INF/container.xml", ignoreCase = true) ||
         endsWith(".opf", ignoreCase = true) ||
+        endsWith(".ncx", ignoreCase = true) ||
+        endsWith(".css", ignoreCase = true) ||
         endsWith(".xhtml", ignoreCase = true) ||
         endsWith(".html", ignoreCase = true) ||
         endsWith(".htm", ignoreCase = true) ||
@@ -1707,8 +2089,8 @@ private fun parseEbookSrtText(raw: String): List<EbookSrtCue> {
         if (timeIndex < 0) return@forEach
         val parts = lines[timeIndex].split("-->")
         if (parts.size < 2) return@forEach
-        val start = parseSrtTimestamp(parts[0].trim()) ?: return@forEach
-        val end = parseSrtTimestamp(parts[1].trim().substringBefore(' ')) ?: return@forEach
+        val start = parseSrtTimestampMs(parts[0].trim()) ?: return@forEach
+        val end = parseSrtTimestampMs(parts[1].trim().substringBefore(' ')) ?: return@forEach
         val text = lines.drop(timeIndex + 1)
             .joinToString("\n")
             .let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
@@ -1718,19 +2100,17 @@ private fun parseEbookSrtText(raw: String): List<EbookSrtCue> {
     return cues.sortedBy { it.startMs }
 }
 
-private fun parseSrtTimestamp(raw: String): Long? {
-    val normalized = raw.replace(',', '.')
+internal fun parseSrtTimestampMs(raw: String): Long? {
+    val normalized = raw.trim().replace(',', '.')
     val parts = normalized.split(':')
     if (parts.size != 3) return null
     val secondsParts = parts[2].split('.')
     val hours = parts[0].toLongOrNull() ?: return null
     val minutes = parts[1].toLongOrNull() ?: return null
     val seconds = secondsParts.getOrNull(0)?.toLongOrNull() ?: return null
-    val millis = secondsParts.getOrNull(1)
-        ?.padEnd(3, '0')
-        ?.take(3)
-        ?.toLongOrNull()
-        ?: 0L
+    val millis = secondsParts.getOrNull(1)?.let { frac ->
+        frac.padEnd(3, '0').take(3).toLongOrNull() ?: return null
+    } ?: 0L
     return hours * 3_600_000L + minutes * 60_000L + seconds * 1_000L + millis
 }
 
@@ -1784,6 +2164,8 @@ internal fun Int.isReaderChar(): Boolean =
         in 'Ａ'.code..'Ｚ'.code,
         in 'ａ'.code..'ｚ'.code,
         in 'ｦ'.code..'ﾝ'.code,
+        in '가'.code..'힣'.code,
+        in 'ㄱ'.code..'ㆎ'.code,
         in 0x2E80..0x2FDF,
         in 0x3400..0x4DBF,
         in 0x4E00..0x9FFF,
@@ -1825,13 +2207,17 @@ internal fun expandCueRangeToSentence(text: String, start: Int, end: Int): Pair<
 
 private data class HtmlImageTag(
     val src: String,
-    val altText: String
+    val altText: String,
+    val isInline: Boolean = false
 )
 
 private data class ReaderHtmlContent(
     val text: String,
     val images: Map<Int, EbookImageRef>,
-    val rubySpans: List<EbookRubySpan> = emptyList()
+    val rubySpans: List<EbookRubySpan> = emptyList(),
+    val styleSpans: List<EbookTextStyleSpan> = emptyList(),
+    val linkSpans: List<EbookLinkSpan> = emptyList(),
+    val anchorOffsets: Map<String, Int> = emptyMap()
 )
 
 private data class EpubImageResource(
@@ -1840,9 +2226,12 @@ private data class EpubImageResource(
     val filePath: String? = null
 )
 
-private data class ParsedReaderText(
+internal data class ParsedReaderText(
     val text: String,
-    val rubySpans: List<EbookRubySpan>
+    val rubySpans: List<EbookRubySpan>,
+    val styleSpans: List<EbookTextStyleSpan> = emptyList(),
+    val linkSpans: List<EbookLinkSpan> = emptyList(),
+    val anchorOffsets: Map<String, Int> = emptyMap()
 )
 
 private data class NormalizedTextMap(
@@ -1910,18 +2299,84 @@ private fun buildEpubImageMapFromCache(
     return images
 }
 
+private fun collectEpubStyleSheet(
+    manifest: Map<String, OpfItem>,
+    opfBasePath: String,
+    preferredCharsetName: String?,
+    readBytesByPath: (String) -> ByteArray?,
+    extraCssPaths: Sequence<String>
+): EpubStyleSheet {
+    val sheets = mutableListOf<EpubStyleSheet>()
+    val seen = mutableSetOf<String>()
+    fun addCss(path: String) {
+        if (!seen.add(path)) return
+        readBytesByPath(path)?.let { bytes ->
+            sheets += EpubStyleSheet.parse(bytes.decodeTextFile(preferredCharsetName))
+        }
+    }
+    manifest.values.forEach { item ->
+        val path = resolveEpubPath(opfBasePath, item.href)
+        val isCss = item.mediaType.equals("text/css", ignoreCase = true) ||
+            path.endsWith(".css", ignoreCase = true)
+        if (isCss) addCss(path)
+    }
+    extraCssPaths.forEach(::addCss)
+    return EpubStyleSheet.merge(sheets)
+}
+
+private fun buildEpubStyleSheet(
+    entries: Map<String, ByteArray>,
+    manifest: Map<String, OpfItem>,
+    opfBasePath: String,
+    preferredCharsetName: String?
+): EpubStyleSheet = collectEpubStyleSheet(
+    manifest = manifest,
+    opfBasePath = opfBasePath,
+    preferredCharsetName = preferredCharsetName,
+    readBytesByPath = { path -> entries[path] },
+    extraCssPaths = entries.keys.asSequence().filter { it.endsWith(".css", ignoreCase = true) }
+)
+
+private fun buildEpubStyleSheetFromCache(
+    root: File,
+    manifest: Map<String, OpfItem>,
+    opfBasePath: String,
+    preferredCharsetName: String?
+): EpubStyleSheet = collectEpubStyleSheet(
+    manifest = manifest,
+    opfBasePath = opfBasePath,
+    preferredCharsetName = preferredCharsetName,
+    readBytesByPath = { path -> root.resolveSafeEpubPath(path)?.takeIf { it.isFile }?.readBytes() },
+    extraCssPaths = root.walkTopDown()
+        .filter { it.isFile && it.name.endsWith(".css", ignoreCase = true) }
+        .map { it.relativeTo(root).invariantSeparatorsPath }
+)
+
 private fun htmlToReaderContent(
     html: String,
     htmlBasePath: String,
     imageResources: Map<String, EpubImageResource>,
     chapterTitle: String,
-    isVolumeChapter: Boolean = false
+    isVolumeChapter: Boolean = false,
+    styleSheet: EpubStyleSheet = EpubStyleSheet.EMPTY
 ): ReaderHtmlContent {
+    val inlineStyleBlocks = Regex("(?is)<style\\b[^>]*>(.*?)</style>")
+        .findAll(html)
+        .map { EpubStyleSheet.parse(it.groupValues[1]) }
+        .toList()
+    val effectiveStyleSheet = if (inlineStyleBlocks.isEmpty()) {
+        styleSheet
+    } else {
+        EpubStyleSheet.merge(listOf(styleSheet) + inlineStyleBlocks)
+    }
     // 按目录锚点切开的分段可能没有 </body>（正文被切在中间），所以闭合标签是可选的：
     // 否则会回退成整段 html，把 <head><title> 的文字（很多书里是书名）漏进正文。
     var body = Regex("(?is)<body[^>]*>(.*?)(?:</body>|$)").find(html)?.groupValues?.getOrNull(1) ?: html
     body = Regex("(?is)<(script|style)[^>]*>.*?</\\1>").replace(body, "")
     body = Regex("(?is)<head\\b[^>]*>.*?</head>").replace(body, "")
+    // 剥离 display:none 子树，并给粗体/纵中横/末端对齐/字号缩放与内部链接元素打私用区标记。
+    val styled = preprocessStyledHtml(body, effectiveStyleSheet, htmlBasePath)
+    body = styled.html
     // 章级标题元素（h1/h2）从正文剥离：章节标题只由阅读器头部
     // （PageView.bodyTitleView）显示一次，避免与章节标题重复显示两次。
     // 参考实现 legado 会剥离全部 h1-h6；这里只剥 h1/h2，保留 h3+ 小节标题。
@@ -1951,14 +2406,22 @@ private fun htmlToReaderContent(
         if (src.isBlank()) {
             ""
         } else {
+            val isInlineImage = tag.startsWith("<img", ignoreCase = true) &&
+                effectiveStyleSheet.resolve(
+                    tagName = "img",
+                    classAttr = tag.htmlAttribute("class"),
+                    inlineStyle = tag.htmlAttribute("style")
+                ).inlineImage == true
             imageTags += HtmlImageTag(
                 src = src,
-                altText = tag.htmlAttribute("alt").ifBlank { tag.htmlAttribute("title") }
+                altText = tag.htmlAttribute("alt").ifBlank { tag.htmlAttribute("title") },
+                isInline = isInlineImage
             )
-            "<br/>$EBOOK_IMAGE_MARKER<br/>"
+            if (isInlineImage) "$EBOOK_IMAGE_MARKER" else "<br/>$EBOOK_IMAGE_MARKER<br/>"
         }
     }
     body = body
+        .replace(Regex("(?i)<hr\\b[^>]*>"), "<br/>$EBOOK_HR_MARKER<br/>")
         .replace(Regex("(?is)<rt[^>]*>.*?</rt>"), "")
         .replace(Regex("(?is)<rp[^>]*>.*?</rp>"), "")
         .replace(Regex("(?i)<br\\s*/?>"), "\n")
@@ -1967,7 +2430,7 @@ private fun htmlToReaderContent(
         .replace(Regex("(?i)</div\\s*>"), "\n")
     val parsedText = Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY)
         .toString()
-        .parseRubyMarkers(rubyTexts)
+        .parseRubyAndStyleMarkers(rubyTexts, styled.styles, styled.links, styled.anchors)
         .normalizeReaderWhitespace()
     // 正文开头若把章节标题又排了一遍就切掉 —— 标题已经由页眉显示过一次。
     // h1/h2 能直接剥掉（见上面的 headingStripped），但很多书（例如《心理学原理》）
@@ -1983,6 +2446,29 @@ private fun htmlToReaderContent(
     } else {
         parsedText.rubySpans.filter { it.start >= cut }.map { it.shiftedBy(-cut) }
     }
+    val styleSpans = if (cut == 0) {
+        parsedText.styleSpans
+    } else {
+        parsedText.styleSpans.mapNotNull { span ->
+            val newStart = (span.start - cut).coerceAtLeast(0)
+            val newEnd = span.end - cut
+            if (newEnd > newStart) span.copy(start = newStart, end = newEnd) else null
+        }
+    }
+    val linkSpans = if (cut == 0) {
+        parsedText.linkSpans
+    } else {
+        parsedText.linkSpans.mapNotNull { span ->
+            val newStart = (span.start - cut).coerceAtLeast(0)
+            val newEnd = span.end - cut
+            if (newEnd > newStart) span.copy(start = newStart, end = newEnd) else null
+        }
+    }
+    val anchorOffsets = if (cut == 0) {
+        parsedText.anchorOffsets
+    } else {
+        parsedText.anchorOffsets.mapValues { (_, pos) -> (pos - cut).coerceAtLeast(0) }
+    }
     val images = linkedMapOf<Int, EbookImageRef>()
     var searchStart = 0
     imageTags.forEach { tag ->
@@ -1996,10 +2482,18 @@ private fun htmlToReaderContent(
             altText = tag.altText,
             mediaType = resource.mediaType,
             bytes = resource.bytes,
-            filePath = resource.filePath
+            filePath = resource.filePath,
+            isInline = tag.isInline
         )
     }
-    return ReaderHtmlContent(text = text, images = images, rubySpans = rubySpans)
+    return ReaderHtmlContent(
+        text = text,
+        images = images,
+        rubySpans = rubySpans,
+        styleSpans = styleSpans,
+        linkSpans = linkSpans,
+        anchorOffsets = anchorOffsets
+    )
 }
 
 /**
@@ -2041,7 +2535,7 @@ private const val RUBY_START_MARKER: Char = '\uE100'
 private const val RUBY_END_MARKER: Char = '\uE101'
 private const val RUBY_MARKER_TERMINATOR: Char = '\uE102'
 
-private data class ParsedRubyHtml(
+internal data class ParsedRubyHtml(
     val baseText: String,
     val annotation: String,
     val kind: EbookRubyKind,
@@ -2148,18 +2642,30 @@ private fun String.escapeHtmlText(): String {
         .replace("'", "&#39;")
 }
 
-private fun String.parseRubyMarkers(rubyTexts: Map<Int, ParsedRubyHtml>): ParsedReaderText {
-    if (rubyTexts.isEmpty()) return ParsedReaderText(this, emptyList())
+internal fun String.parseRubyAndStyleMarkers(
+    rubyTexts: Map<Int, ParsedRubyHtml> = emptyMap(),
+    styles: Map<Int, EpubCssStyle> = emptyMap(),
+    links: Map<Int, EbookLinkTarget> = emptyMap(),
+    anchors: Map<Int, String> = emptyMap()
+): ParsedReaderText {
+    if (rubyTexts.isEmpty() && styles.isEmpty() && links.isEmpty() && anchors.isEmpty()) {
+        return ParsedReaderText(this, emptyList(), emptyList(), emptyList(), emptyMap())
+    }
     val out = StringBuilder(length)
-    val activeStarts = linkedMapOf<Int, Int>()
-    val spans = mutableListOf<EbookRubySpan>()
+    val activeRubyStarts = linkedMapOf<Int, Int>()
+    val activeStyleStarts = linkedMapOf<Int, Int>()
+    val activeLinkStarts = linkedMapOf<Int, Int>()
+    val rubySpans = mutableListOf<EbookRubySpan>()
+    val styleSpans = mutableListOf<EbookTextStyleSpan>()
+    val linkSpans = mutableListOf<EbookLinkSpan>()
+    val anchorOffsets = linkedMapOf<String, Int>()
     var index = 0
     while (index < length) {
         when (this[index]) {
             RUBY_START_MARKER -> {
-                val marker = readRubyMarkerId(index)
+                val marker = readMarkerId(index, RUBY_MARKER_TERMINATOR)
                 if (marker != null) {
-                    activeStarts[marker.first] = out.length
+                    activeRubyStarts[marker.first] = out.length
                     index = marker.second
                 } else {
                     out.append(this[index])
@@ -2167,12 +2673,12 @@ private fun String.parseRubyMarkers(rubyTexts: Map<Int, ParsedRubyHtml>): Parsed
                 }
             }
             RUBY_END_MARKER -> {
-                val marker = readRubyMarkerId(index)
+                val marker = readMarkerId(index, RUBY_MARKER_TERMINATOR)
                 if (marker != null) {
-                    val start = activeStarts.remove(marker.first)
+                    val start = activeRubyStarts.remove(marker.first)
                     val ruby = rubyTexts[marker.first]
                     if (start != null && ruby != null && out.length > start) {
-                        spans += EbookRubySpan(
+                        rubySpans += EbookRubySpan(
                             start = start,
                             end = out.length,
                             text = ruby.annotation,
@@ -2186,17 +2692,96 @@ private fun String.parseRubyMarkers(rubyTexts: Map<Int, ParsedRubyHtml>): Parsed
                     index += 1
                 }
             }
+            STYLE_START_MARKER -> {
+                val marker = readMarkerId(index, STYLE_MARKER_TERMINATOR)
+                if (marker != null) {
+                    activeStyleStarts[marker.first] = out.length
+                    index = marker.second
+                } else {
+                    out.append(this[index])
+                    index += 1
+                }
+            }
+            STYLE_END_MARKER -> {
+                val marker = readMarkerId(index, STYLE_MARKER_TERMINATOR)
+                if (marker != null) {
+                    val start = activeStyleStarts.remove(marker.first)
+                    val style = styles[marker.first]
+                    if (start != null && style != null && out.length > start) {
+                        styleSpans += EbookTextStyleSpan(
+                            start = start,
+                            end = out.length,
+                            bold = style.bold == true,
+                            italic = style.italic == true,
+                            underline = style.underline == true,
+                            strikethrough = style.strikethrough == true,
+                            emphasisMark = style.emphasisMark.orEmpty(),
+                            tcy = style.tcy == true,
+                            fontScale = style.fontScale ?: 1f,
+                            alignEnd = style.alignEnd == true,
+                            borderSides = style.borderSides ?: 0,
+                            startIndentEm = style.startIndentEm ?: 0f,
+                            firstLineIndentEm = style.firstLineIndentEm
+                        )
+                    }
+                    index = marker.second
+                } else {
+                    out.append(this[index])
+                    index += 1
+                }
+            }
+            LINK_START_MARKER -> {
+                val marker = readMarkerId(index, LINK_MARKER_TERMINATOR)
+                if (marker != null) {
+                    activeLinkStarts[marker.first] = out.length
+                    index = marker.second
+                } else {
+                    out.append(this[index])
+                    index += 1
+                }
+            }
+            LINK_END_MARKER -> {
+                val marker = readMarkerId(index, LINK_MARKER_TERMINATOR)
+                if (marker != null) {
+                    val start = activeLinkStarts.remove(marker.first)
+                    val target = links[marker.first]
+                    if (start != null && target != null && out.length > start) {
+                        linkSpans += EbookLinkSpan(
+                            start = start,
+                            end = out.length,
+                            targetPath = target.targetPath,
+                            fragment = target.fragment
+                        )
+                    }
+                    index = marker.second
+                } else {
+                    out.append(this[index])
+                    index += 1
+                }
+            }
+            ANCHOR_MARKER -> {
+                val marker = readMarkerId(index, ANCHOR_MARKER_TERMINATOR)
+                if (marker != null) {
+                    anchors[marker.first]?.let { anchorId ->
+                        anchorOffsets.putIfAbsent(anchorId, out.length)
+                    }
+                    index = marker.second
+                } else {
+                    out.append(this[index])
+                    index += 1
+                }
+            }
             else -> {
                 out.append(this[index])
                 index += 1
             }
         }
     }
-    return ParsedReaderText(out.toString(), spans)
+    return ParsedReaderText(out.toString(), rubySpans, styleSpans, linkSpans, anchorOffsets)
 }
 
-private fun String.readRubyMarkerId(markerIndex: Int): Pair<Int, Int>? {
-    val end = indexOf(RUBY_MARKER_TERMINATOR, startIndex = markerIndex + 1)
+private fun String.readMarkerId(markerIndex: Int, terminator: Char): Pair<Int, Int>? {
+    val end = indexOf(terminator, startIndex = markerIndex + 1)
     if (end < 0) return null
     val id = substring(markerIndex + 1, end).toIntOrNull() ?: return null
     return id to (end + 1)
@@ -2204,16 +2789,23 @@ private fun String.readRubyMarkerId(markerIndex: Int): Pair<Int, Int>? {
 
 private fun ParsedReaderText.normalizeReaderWhitespace(): ParsedReaderText {
     val normalized = text.normalizeReaderWhitespaceWithMap()
-    val spans = rubySpans.mapNotNull { span ->
-        val start = normalized.firstMappedAtOrAfter(span.start)
-        val end = normalized.lastMappedBefore(span.end)?.plus(1)
-        if (start != null && end != null && end > start) {
-            span.copy(start = start, end = end)
-        } else {
-            null
+    fun <T> remap(list: List<T>, startOf: (T) -> Int, endOf: (T) -> Int, rebuild: (T, Int, Int) -> T): List<T> =
+        list.mapNotNull { span ->
+            val start = normalized.firstMappedAtOrAfter(startOf(span))
+            val end = normalized.lastMappedBefore(endOf(span))?.plus(1)
+            if (start != null && end != null && end > start) rebuild(span, start, end) else null
         }
+    val remappedRuby = remap(rubySpans, { it.start }, { it.end }) { s, a, b -> s.copy(start = a, end = b) }
+    val remappedStyles = remap(styleSpans, { it.start }, { it.end }) { s, a, b -> s.copy(start = a, end = b) }
+    val remappedLinks = remap(linkSpans, { it.start }, { it.end }) { s, a, b -> s.copy(start = a, end = b) }
+    val remappedAnchors = linkedMapOf<String, Int>()
+    anchorOffsets.forEach { (id, pos) ->
+        val mapped = normalized.firstMappedAtOrAfter(pos)
+            ?: normalized.lastMappedBefore(pos)?.plus(1)
+            ?: normalized.text.length
+        remappedAnchors[id] = mapped.coerceIn(0, normalized.text.length)
     }
-    return ParsedReaderText(normalized.text, spans)
+    return ParsedReaderText(normalized.text, remappedRuby, remappedStyles, remappedLinks, remappedAnchors)
 }
 
 private fun String.normalizeReaderWhitespaceWithMap(): NormalizedTextMap {
@@ -2430,10 +3022,10 @@ private fun String.mediaTypeFromExtension(): String? {
     }
 }
 
-private fun String.filteredReaderCodePoints(): List<Int> =
-    filteredReaderMatchText().codePoints().toArray().toList()
+private fun String.filteredReaderCodePoints(): IntArray =
+    filteredReaderMatchText().codePoints().toArray()
 
-private fun findCodePointText(source: List<Int>, text: List<Int>, start: Int, end: Int): Int? {
+private fun findCodePointText(source: IntArray, text: IntArray, start: Int, end: Int): Int? {
     if (text.isEmpty()) return null
     var index = start.coerceAtLeast(0)
     val last = end.coerceAtMost(source.size) - text.size

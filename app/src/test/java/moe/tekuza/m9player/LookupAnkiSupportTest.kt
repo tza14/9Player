@@ -31,14 +31,13 @@ class LookupAnkiSupportTest {
         val line = ankiExportCardLogLine(
             wordLength = word.length,
             primaryDictionaryLength = 4,
-            glossaryDictionaryCount = 2,
-            glossaryDefinitionCount = 5
+            definitionCount = 2
         )
 
         assertFalse("日志不得包含词本身", line.contains("SENTINEL"))
         assertTrue(line.contains("wordLength=${word.length}"))
-        assertTrue(line.contains("glossaryDictionaryCount=2"))
-        assertTrue(line.contains("glossaryDefinitionCount=5"))
+        assertTrue(line.contains("primaryDictionaryLength=4"))
+        assertTrue(line.contains("definitionCount=2"))
     }
 
     @Test

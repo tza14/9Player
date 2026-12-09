@@ -586,12 +586,15 @@ internal class PopupWebViewBridge(
                 .distinct()
         }.getOrDefault(emptyList())
         if (noteIds.isEmpty()) return false
-        return runCatching {
-            callbackHolder.callbacks.onViewDuplicate(noteIds)
-        }.getOrElse {
-            Log.w("HoshiLookupPopup", "viewDuplicate failed", it)
-            false
+        mainHandler.post {
+            if (callbackHolder.isClosed()) return@post
+            runCatching {
+                callbackHolder.callbacks.onViewDuplicate(noteIds)
+            }.onFailure {
+                Log.w("HoshiLookupPopup", "viewDuplicate failed", it)
+            }
         }
+        return true
     }
 
     private fun postAsyncBridgeResult(requestId: String, value: Any) {

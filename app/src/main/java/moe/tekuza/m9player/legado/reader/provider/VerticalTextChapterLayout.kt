@@ -3,6 +3,8 @@ package moe.tekuza.m9player.legado.reader.provider
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
+import moe.tekuza.m9player.ChapterStyleLookup
+import moe.tekuza.m9player.EBOOK_HR_MARKER
 import moe.tekuza.m9player.EBOOK_IMAGE_MARKER
 import moe.tekuza.m9player.EbookImageRef
 import moe.tekuza.m9player.VerticalTextGlyphEngine
@@ -12,6 +14,7 @@ import moe.tekuza.m9player.isAsciiRunSpaceChar
 import moe.tekuza.m9player.legado.reader.M9LayoutMode
 import moe.tekuza.m9player.legado.reader.M9ReadBookConfig
 import moe.tekuza.m9player.legado.reader.applyM9TextWeight
+import moe.tekuza.m9player.legado.reader.entities.DividerColumn
 import moe.tekuza.m9player.legado.reader.entities.ImageColumn
 import moe.tekuza.m9player.legado.reader.entities.RubyLayoutEngine
 import moe.tekuza.m9player.legado.reader.entities.TextChapter
@@ -25,7 +28,8 @@ internal class VerticalTextChapterLayout(
     private val config: M9ReadBookConfig,
     private val visibleWidth: Int,
     private val visibleHeight: Int,
-    private val firstPageReservePx: Float = 0f
+    private val firstPageReservePx: Float = 0f,
+    private val reserveRubySpace: Boolean = false
 ) {
     companion object {
         /**
@@ -77,15 +81,17 @@ internal class VerticalTextChapterLayout(
     private var columnWidth = baseColumnWidth
     private var rubyReservePx = 0f
     private var rubyByStart: Map<Int, RubyPlacement> = emptyMap()
+    private var styleLookup: ChapterStyleLookup = ChapterStyleLookup.EMPTY
 
     fun layout(chapter: TextChapter): TextChapter {
-        rubyReservePx = if (chapter.rubySpans.isNotEmpty()) {
-            (config.textSizePx * RubyLayoutEngine.RESERVE_RATIO).coerceAtLeast(8f)
-        } else {
-            0f
-        }
+        rubyReservePx = RubyLayoutEngine.resolveRubyReservePx(
+            baseTextSize = config.textSizePx,
+            reserveBookRuby = reserveRubySpace,
+            hasChapterRuby = chapter.rubySpans.isNotEmpty()
+        )
         columnWidth = baseColumnWidth + rubyReservePx
         rubyByStart = buildRubyPlacements(chapter.rubySpans)
+        styleLookup = if (chapter.styleSpans.isEmpty()) ChapterStyleLookup.EMPTY else ChapterStyleLookup(chapter.styleSpans)
         val text = chapter.text
         if (text.isBlank()) {
             // 卷页（"第一部分 xxx"等）：标题在正文区垂直居中的单栏显示，
@@ -181,11 +187,21 @@ internal class VerticalTextChapterLayout(
         ) {
             val sentenceStarts = chapter.sentenceStarts
             fun indentYFor(lineStart: Int): Float {
-                return if (lineStart == paragraphStart && config.paragraphIndent.isNotEmpty()) {
-                    glyphHeight * config.paragraphIndent.length
+                val blockIndentEm = styleLookup.startIndentEmAt(lineStart)
+                val boxPadEm = if (styleLookup.borderSidesAt(lineStart) != 0) 0.6f else 0f
+                val firstEm = if (lineStart == paragraphStart) {
+                    val cssFirst = styleLookup.firstLineIndentEmAt(lineStart)
+                    when {
+                        cssFirst != null -> cssFirst
+                        blockIndentEm > 0f -> 0f
+                        config.paragraphIndent.isNotEmpty() -> config.paragraphIndent.length.toFloat()
+                        else -> 0f
+                    }
                 } else {
                     0f
                 }
+                val totalEm = (blockIndentEm + boxPadEm + firstEm).coerceIn(0f, 6.5f)
+                return glyphHeight * totalEm
             }
 
             /** 章首第一列要从标题预留**左侧**开始（列从右往左排；标题自己占最右的那几列）。 */
@@ -242,7 +258,8 @@ internal class VerticalTextChapterLayout(
                         x = (visibleWidth - columnWidth).coerceAtLeast(0f)
                         y = 0f
                     }
-                    val columnSpace = currentPageHeight() - y
+                    val bottomBoxPad = if (styleLookup.borderSidesAt(lineStart) != 0) glyphHeight * 0.8f else 0f
+                    val columnSpace = (currentPageHeight() - y - bottomBoxPad).coerceAtLeast(glyphHeight)
                     var lineEnd = buildVerticalLineEnd(text, lineStart, limit, columnSpace)
                     // 一列排完后若还有余量，就继续并入后面的**整句**（保持"一列一行"）：
                     // 否则"句子不跨页"会变成每句独占一列，整页大半空白。
@@ -292,8 +309,8 @@ internal class VerticalTextChapterLayout(
             // 默认图片样式即把段落按图片切段），图片独占一栏、按比例缩放。
             var segmentStart = paragraphStart
             while (segmentStart < paragraphEnd) {
-                val markerIndex = text.indexOf(EBOOK_IMAGE_MARKER, segmentStart)
-                if (markerIndex < 0 || markerIndex >= paragraphEnd) {
+                val markerIndex = findNextBlockImageMarker(text, chapter, segmentStart, paragraphEnd)
+                if (markerIndex < 0) {
                     layoutVerticalTextSegment(
                         paragraphNum = paragraphNum,
                         paragraphStart = paragraphStart,
@@ -430,31 +447,48 @@ internal class VerticalTextChapterLayout(
             pagePosition = pagePosition,
             isParagraphEnd = isParagraphEnd,
             layoutMode = M9LayoutMode.VERTICAL,
-            rubyReservePx = rubyReservePx
+            rubyReservePx = rubyReservePx,
+            borderSides = styleLookup.borderSidesAt(chapterPosition)
         )
+        if (text.trim() == EBOOK_HR_MARKER.toString()) {
+            line.crossStart = 0f
+            line.crossEnd = visibleHeight.toFloat()
+            line.addColumn(
+                DividerColumn(
+                    start = 0f,
+                    end = visibleHeight.toFloat(),
+                    sourceStart = chapterPosition,
+                    sourceEnd = chapterPosition + text.length
+                )
+            )
+            return line
+        }
         var y = startY
         var local = 0
         while (local < text.length) {
             val sourceStart = chapterPosition + local
-            val token = nextToken(text, local, text.length)
+            val token = nextToken(text, local, text.length, chapterPosition)
             val tokenText = token.text
             val sourceEnd = sourceStart + token.length
             if (tokenText.length == 1 && tokenText.first().code == EBOOK_IMAGE_MARKER.code) {
                 chapter.images[sourceStart]?.let { image ->
-                    // 行内图片：以栏宽为基准按图片宽高比计算纵向高度，避免被压成
-                    // 固定 4 倍字高的窄条（既变形又会盖住栏内前后文字）。
+                    // 行内图片：外字（isInline）按 1em 字高占位；其余以栏宽按宽高比计算纵向高度。
                     val availableHeight = (visibleHeight - y).coerceAtLeast(glyphHeight)
-                    val blockHeight = inlineImageBlockHeight(
-                        image = image,
-                        columnWidth = line.width,
-                        availableHeight = availableHeight
-                    )
+                    val blockHeight = if (image.isInline) {
+                        glyphHeight
+                    } else {
+                        inlineImageBlockHeight(
+                            image = image,
+                            columnWidth = line.width,
+                            availableHeight = availableHeight
+                        )
+                    }
                     line.addColumn(
                         ImageColumn(
                             start = y,
                             end = (y + blockHeight).coerceAtMost(visibleHeight.toFloat()),
                             image = image,
-                            width = line.width,
+                            width = if (image.isInline) glyphWidth else line.width,
                             height = blockHeight,
                             sourceStart = sourceStart,
                             sourceEnd = sourceEnd
@@ -463,12 +497,14 @@ internal class VerticalTextChapterLayout(
                     y += blockHeight
                 }
             } else {
-                val tokenHeight = if (token.measuredAdvance) {
+                val fontScale = styleLookup.fontScaleAt(sourceStart)
+                val baseTokenHeight = if (token.measuredAdvance) {
                     // 欧文は比例送り：実測幅をそのまま使う（全角 1 字分に丸めない）
                     token.heightPx.coerceAtLeast(1f)
                 } else {
                     glyphHeight * token.heightUnits.coerceAtLeast(1)
                 }
+                val tokenHeight = (baseTokenHeight * fontScale).coerceAtLeast(1f)
                 val ruby = rubyByStart[sourceStart]
                 val rubyStart = ruby?.absoluteStart ?: sourceStart
                 val rubyEnd = ruby?.absoluteEnd ?: sourceEnd
@@ -482,7 +518,17 @@ internal class VerticalTextChapterLayout(
                         rubyText = ruby?.text,
                         rubySourceStart = rubyStart,
                         rubySourceEnd = rubyEnd,
-                        rubySpan = ruby?.span
+                        rubySpan = ruby?.span,
+                        isBold = styleLookup.isBoldAt(sourceStart),
+                        isItalic = styleLookup.isItalicAt(sourceStart),
+                        isUnderline = styleLookup.isUnderlineAt(sourceStart),
+                        isStrikethrough = styleLookup.isStrikethroughAt(sourceStart),
+                        emphasisMark = styleLookup.emphasisMarkAt(sourceStart),
+                        fontScale = fontScale,
+                        isTcy = token.isTcy,
+                        linkTarget = chapter.linkSpans
+                            .firstOrNull { sourceStart in it.start until it.end }
+                            ?.toTarget()
                     )
                 )
                 y += tokenHeight
@@ -490,6 +536,17 @@ internal class VerticalTextChapterLayout(
             local += token.length
         }
         line.crossEnd = y
+        if (styleLookup.isAlignEndAt(chapterPosition)) {
+            val delta = (visibleHeight - y).coerceAtLeast(0f)
+            if (delta > 0f) {
+                line.columns.forEach { col ->
+                    col.start += delta
+                    col.end += delta
+                }
+                line.crossStart += delta
+                line.crossEnd += delta
+            }
+        }
         return line
     }
 
@@ -576,7 +633,21 @@ internal class VerticalTextChapterLayout(
      * 語間が全角に開いてしまう（実測で語間 76px ≒ 全角 1 字、正しくは約 1/4 字）。
      * 列に収まらない場合は [fitLatinRunLength] が空白の位置で折る（語は分割されない）。
      */
-    private fun nextToken(text: String, start: Int, end: Int): VerticalToken {
+    private fun nextToken(text: String, start: Int, end: Int, chapterOffset: Int = 0): VerticalToken {
+        val tcyEnd = styleLookup.tcyEndAt(chapterOffset + start)
+        if (tcyEnd != null) {
+            val localEnd = (tcyEnd - chapterOffset).coerceAtMost(end)
+            if (localEnd > start && localEnd - start <= 4) {
+                return VerticalToken(
+                    text = text.substring(start, localEnd),
+                    length = localEnd - start,
+                    heightUnits = 1,
+                    heightPx = glyphHeight,
+                    measuredAdvance = false,
+                    isTcy = true
+                )
+            }
+        }
         val runEnd = asciiTextRunEnd(text, start, end)
         if (runEnd > start) {
             val runText = text.substring(start, runEnd)
@@ -640,7 +711,7 @@ internal class VerticalTextChapterLayout(
         while (cursor < paragraphEnd) {
             val token = nextToken(text, cursor, paragraphEnd)
             if (token.length <= 0) break
-            val height = tokenHeight(token)
+            val height = (tokenHeight(token) * styleLookup.fontScaleAt(cursor)).coerceAtLeast(1f)
             if (usedHeight > 0f && usedHeight + height > maxHeight) {
                 break
             }
@@ -690,7 +761,8 @@ internal class VerticalTextChapterLayout(
         val heightUnits: Int,
         val heightPx: Float,
         /** true なら送り量は実測値（欧文の横倒しラン・欧文語間の空白）、false なら全角 1 字分。 */
-        val measuredAdvance: Boolean
+        val measuredAdvance: Boolean,
+        val isTcy: Boolean = false
     )
 
     private data class ImageBlockSize(

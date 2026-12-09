@@ -68,21 +68,6 @@ internal fun renameShelf(
 internal fun deleteShelf(shelves: List<BookShelf>, id: String): List<BookShelf> =
     shelves.filterNot { it.id == id }
 
-/** 把书架从 fromIndex 移到 toIndex；返回 null 表示索引无效/没变化。 */
-internal fun moveShelfTo(
-    shelves: List<BookShelf>,
-    fromIndex: Int,
-    toIndex: Int
-): List<BookShelf>? {
-    if (fromIndex !in shelves.indices || toIndex !in shelves.indices || fromIndex == toIndex) {
-        return null
-    }
-    val mutable = shelves.toMutableList()
-    val moving = mutable.removeAt(fromIndex)
-    mutable.add(toIndex, moving)
-    return mutable
-}
-
 /**
  * 把一批书移动到一个书架（targetShelfId = null 表示移到未分类）。
  * 先从未分类/其它书架移除，再追加到目标书架，所以一本书永远只在一个架子里。

@@ -66,7 +66,7 @@ internal fun renderYomitanGlossaryHtml(items: List<GlossaryHtmlItem>): String {
     """.trimIndent()
 }
 
-internal fun normalizeStructuredContentLikeHoshi(raw: String): String {
+private fun normalizeStructuredContentLikeHoshi(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return ""
     if (!trimmed.contains("data-sc", ignoreCase = true)) return trimmed
@@ -95,7 +95,7 @@ internal fun normalizeStructuredContentLikeHoshi(raw: String): String {
     return if (out.contains("class=\"structured-content\"")) out else "<span class=\"structured-content\">$out</span>"
 }
 
-internal fun scopeDictionaryCssLikeHoshi(rawCss: String, dictionaryName: String): String {
+private fun scopeDictionaryCssLikeHoshi(rawCss: String, dictionaryName: String): String {
     val trimmed = rawCss.trim()
     val prefix = if (dictionaryName.isBlank()) {
         ".yomitan-glossary"
@@ -143,7 +143,7 @@ private fun dictionaryCompatibilityCss(prefix: String, @Suppress("UNUSED_PARAMET
     """.trimIndent()
 }
 
-internal fun glossaryDisplayParityCss(): String {
+private fun glossaryDisplayParityCss(): String {
     return """
         .yomitan-glossary {
             overflow-x: hidden;

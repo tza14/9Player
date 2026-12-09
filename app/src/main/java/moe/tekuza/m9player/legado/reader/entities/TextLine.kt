@@ -20,6 +20,7 @@ internal data class TextLine(
     var layoutMode: M9LayoutMode = M9LayoutMode.HORIZONTAL,
     var startX: Float = 0f,
     var rubyReservePx: Float = 0f,
+    var borderSides: Int = 0,
     private val textColumns: ArrayList<BaseColumn> = arrayListOf()
 ) {
     val columns: List<BaseColumn> get() = textColumns
